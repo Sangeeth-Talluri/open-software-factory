@@ -87,6 +87,20 @@ timeouts:              # seconds; a hung stage is killed and recorded
 #   brief_max_chars: 2000      # cap on the brief injected into a run
 #   proposal_threshold: 3      # same failure signature N runs -> proposal
 
+# budgets:             # per-run ceilings; exceeding one stops the run
+#   max_tokens_per_run: 200000
+#   max_cost_usd_per_run: 5.00   # only when every model is priced
+
+# pr:                  # open a PR after a keep verdict (needs `gh`)
+#   enabled: false             # the factory NEVER merges
+#   draft: true
+#   base: main
+
+# notify:              # fired on run-finished / needs-human
+#   command: [python, notify.py]   # event JSON on stdin
+#   # webhook_url: https://example.invalid/hook
+#   events: [run-finished, needs-human]
+
 # Actions the factory never performs itself. An item (or an agent)
 # that needs one stops the run with a needs-human verdict.
 human_only: [deploy, change-config]
