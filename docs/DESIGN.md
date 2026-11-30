@@ -30,6 +30,15 @@
   tracking.py — the per-run event stream + scorecard views.
   board.py    — local web board; its only write is a decision row.
   memory.py   — episodic records, brief retrieval, rule proposals.
+
+  v0.4 additions:
+  fixtures.py — behavior fixtures: record/replay, hash-verified,
+                shrink-only known-gaps list.
+  pr.py       — opens (never merges) a PR for a kept branch via gh.
+  notify.py   — run-finished / needs-human hooks (command/webhook).
+  Dependencies, budgets, dry-run, doctor and draft live in
+  factory.py / items.py / cli.py — they are pipeline concerns,
+  not separate layers.
 ```
 
 Modules (`src/opensoftwarefactory/`):
@@ -41,10 +50,13 @@ Modules (`src/opensoftwarefactory/`):
 | `harnesses.py` | Harness interface; builtin loop, Claude Code, Codex, Aider, Gemini CLI, Copilot CLI, OpenHands, shell, scripted adapters |
 | `checks.py` | Check runner: argv-only execution, checked-counts, canaries, timeouts |
 | `factory.py` | The pipeline (design, escalation, post-keep), parallel wave execution, revert test, verdicts |
-| `store.py` | SQLite state (WAL): items, runs, events, check results, usage, track events, heartbeats, decisions, memories; schema versioning (v3) |
+| `store.py` | SQLite state (WAL): items, runs, events, check results, usage, track events, heartbeats, decisions, memories; schema versioning (v4) |
 | `tracking.py` | The tracking stream: (stage, kind) → tracking kinds, agent identities, heartbeat staleness, recent-run views, per-agent scorecard |
 | `board.py` | Local web board (stdlib http.server): pipeline columns, run timelines, decision POST — the board's only write |
 | `memory.py` | Episodic memory: record collection from run facts, lexical brief retrieval, failure-signature rule proposals |
+| `fixtures.py` | Behavior fixtures: golden-file record/replay, SHA-256 tamper evidence, known-gaps list with a shrink-only baseline |
+| `pr.py` | PR stage: `gh pr create` for a kept branch (injectable runner); never merges |
+| `notify.py` | Notify hooks: command (JSON on stdin) and/or webhook POST; never raises into the pipeline |
 | `intake.py` | Deterministic signal → draft work item rules (github / ci / size) |
 | `ratchet.py` | Check-exception ratchet: one file per exception, baseline only goes down |
 | `errors.py` | The error taxonomy: one OSFError hierarchy, stable kinds + exit codes |
@@ -148,6 +160,79 @@ Three layers, one rule each:
   calls and deadlocked on a plain lock — caught by a smoke run
   before release, now pinned by a regression test.
 
+## Dependencies, budgets, PR stage, notifications, fixtures (v0.4)
+
+v0.4 was driven by [RETROSPECTIVE.md](RETROSPECTIVE.md) — an audit
+of v0.3 against the article, the 18 surveyed projects, and a
+new-user walk. The full gap list with dispositions lives there;
+this section is the architecture of what was built.
+
+**Dependencies.** `WorkItem.depends_on` (spec front matter).
+`plan_waves` places an item only in a wave strictly after every
+in-batch dependency, on top of the area-conflict rule; a cycle
+raises `SpecError` naming the stuck items. `run_items` gates each
+wave: an in-batch dependency is judged by its run verdict, an
+external one by its recorded item status. A blocked item gets a
+real run row finished as `failed` with the dependency and its
+verdict in the detail (`_skip_dependency`) — the board and tracker
+show it like any other run.
+
+**Budgets.** Ceilings live in config (`budgets:`) with per-item
+overrides (`budget_tokens` / `budget_cost_usd`). The usage recorder
+latches a breach on the factory after each model call
+(`_check_budget`, reading `store.usage_totals`); the pipeline
+checks the latch at stage boundaries (after design, after each
+build attempt, after the critic) and finishes the run `stopped`
+with the arithmetic in the detail. Cost enforcement inherits the
+project's cost rule: `usage_totals` returns `cost_usd=None` when
+any call is unpriced, and a `None` cost can never trip the ceiling.
+
+**PR stage.** `pr.py: open_pr()` shells out to `gh pr create`
+(argv list, injectable runner for tests). It runs after the keep
+commit and post-keep verification, inside the pipeline but outside
+the verdict: every outcome — created URL, `gh` failure, `gh`
+missing — is a run event. There is deliberately no merge function
+anywhere in the codebase.
+
+**Notifications.** `notify.py: notify_event()` posts the event
+JSON to a webhook URL and/or pipes it to a command's stdin. It
+never raises; `_finish` logs `notify/sent|failed` events. It is
+called from `_finish` only, so every verdict path (including the
+intake human-only gate and dependency skips) notifies consistently.
+
+**Behavior fixtures.** `fixtures.py` implements the article's
+migration pattern as a check type. The golden file is JSON:
+`{command, cases: [{name, input, output, exit_code}], known_gaps,
+gaps_baseline, sha256}` where the hash covers everything except
+itself. `check_fixture` verifies the hash before replaying —
+a hand-edit is a failed check with the reason stated, and the
+sanctioned editors (`add_gap`/`remove_gap`/`set_gaps_baseline`)
+refuse to touch a tampered file. The gaps baseline follows the
+ratchet rule (first set free, afterwards only down). In the
+pipeline, a spec's `fixture:` path becomes a gate after acceptance
+and before the revert test, recorded as a check row named
+`fixture`; its failure signature feeds the same circuit breaker.
+
+**Dry-run.** `Factory(dry_run=True)` substitutes scripted
+providers (families `scripted-build`/`scripted-critic`, so the
+cross-family invariant holds by construction) and a no-write
+scripted harness before any real provider is constructed, forces
+copy-mode workspaces, and suppresses every outward side effect:
+no PR, no notifications, no memories, no follow-up filing.
+Schema v4 adds `runs.dry_run` so the marking survives in the DB
+(the migration is an additive `ALTER TABLE`, like all migrations
+here).
+
+**Doctor / draft / init template.** `osf doctor` is a read-only
+report assembled from the same facts a run would hit (it checks
+key *env presence* per stage, mirroring `provider_from_config`'s
+defaults, because providers only fail on missing keys at call
+time). `osf draft` is a single build-provider call whose output is
+written verbatim and then judged by `parse_spec` in front of the
+user. The init template's front matter omits `areas`/`acceptance`
+on purpose: `osf add`'s `SpecError` enumerates exactly those,
+which is the lesson.
+
 ## Design decisions worth knowing
 
 - **Commands are argv lists, never shell strings.** Check and measure
@@ -196,18 +281,24 @@ Three layers, one rule each:
 ## Not built yet
 
 - Multi-pass critics (call-graph walk, operational review,
-  behavior-diff against the replaced code — Cowork runs several).
-- Pull-request opening/closing and production-signal follow-up after
-  merge (post-keep verification re-runs the measure locally; watching
-  a deployed signal is not built).
+  full-file read — Cowork runs several). The v0.4 fixture gate
+  covers the behavior-diff slice mechanically, not by review.
+- Production-signal follow-up after merge (post-keep verification
+  re-runs the measure locally; watching a deployed signal needs an
+  external source and merge rights the factory doesn't hold).
+- Posting run outcomes back to the GitHub issue an item came from
+  (intake reads issues; v0.4 opens PRs; the round-trip is not wired).
+- Container/sandbox isolation for harness execution (isolation
+  today is a git worktree plus the host boundary).
+- Multi-repo work items; per-item model overrides (models are
+  per-stage, with escalation); mid-stage checkpoint resume
+  (resume is item-granular); fenced holdout tests the builder
+  cannot read (needs workspace permission enforcement).
 - Board authentication / remote access. The board is local-only by
   design (see above); a hosted, multi-user board is a different
   product and is not on the roadmap disguised as a feature flag.
 - Embeddings-based memory retrieval. The brief ranking is lexical
   today; swapping the scorer for a vector index is future work, and
   the recorded-ids audit trail is designed to survive that change.
-- Check canaries are supported by the API and used in tests; the
-  spec format does not yet expose a canary field per item (acceptance
-  checks are single commands).
 - Escalation for CLI harnesses (they own their model choice; the
   factory records the skip instead of swapping anything).

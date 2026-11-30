@@ -5,14 +5,14 @@
 </p>
 
 <p align="center">
-  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-223%20passing-brightgreen.svg" alt="Tests: 223 passing"></a>
+  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-271%20passing-brightgreen.svg" alt="Tests: 271 passing"></a>
   <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/coverage-90%25-brightgreen.svg" alt="Coverage: 90%"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+"></a>
 </p>
 
 <p align="center">
-  <em>The tests and coverage badges record a local run — 223 passing, 90% line
+  <em>The tests and coverage badges record a local run — 271 passing, 90% line
   coverage, see <a href="docs/DEMO.md">docs/DEMO.md</a>.
   A GitHub Actions workflow is not in this repo yet, so there is no live CI status to show.</em>
 </p>
@@ -152,18 +152,25 @@ revert test or checked-count reporting today.
 ## Quick start
 
 ```bash
-pip install open-software-factory     # or: pip install -e . from a clone
+# Not on PyPI yet — install from the repo:
+git clone https://github.com/Sangeeth-Talluri/open-software-factory
+cd open-software-factory && pip install -e .
+# (or: pip install git+https://github.com/Sangeeth-Talluri/open-software-factory)
 
 osf init                              # scaffold factory.yaml, rules/, specs/
+osf doctor                            # check this machine: git, gh, harness, keys
 # edit factory.yaml: pick models per stage + a harness
 osf validate                          # schema-check the config
 osf add specs/fix-slugify.md          # validate + register a work item
 osf run                               # run the pipeline
+osf run --dry-run                     # walk it with scripted stand-ins, no side effects
 osf status                            # what happened, from the state DB
 osf report 1                          # the full run report (incl. usage & cost)
 osf track                             # agent tracking: runs, timelines, scorecard
 osf board                             # local web board (http://127.0.0.1:8765)
 osf memory list                       # episodic memories from finished runs
+osf draft "fix the login redirect"    # the build model drafts a spec for editing
+osf fixture record behavior.json --command "python app.py" --inputs inputs.json
 ```
 
 No API keys handy? Run the offline demos — they drive the full
@@ -172,7 +179,12 @@ real fix **kept** and a cosmetic fix **rejected** by the revert test;
 `run_demo_v2.py` shows parallel waves, escalation, intake, and
 post-keep verification; `run_demo_v3.py` shows the tracking stream,
 a memory brief citing past runs, a rule proposal drafted from a
-recurring failure, and a board decision honored on resume.
+recurring failure, and a board decision honored on resume;
+`run_demo_v4.py` shows dependencies, a budget stop, the PR stage,
+notifications, behavior fixtures, and a dry run. Or point
+`osf run --dry-run` at your own config: the whole pipeline walks
+with scripted stand-ins and leaves nothing behind but DB rows
+marked `dry_run`.
 
 ```bash
 python examples/run_demo.py
@@ -255,6 +267,55 @@ default 3 runs), the factory writes a draft rule under
 `rules/proposals/` with the run ids as evidence. Promoting it into
 `rules/` is a human's edit, never the factory's.
 
+## Dependencies, budgets, PRs, notifications, fixtures
+
+v0.4 came out of a written retrospective
+([docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md)) — every gap it
+found is marked covered, deferred with a reason, or not-applicable
+with a reason. What it built:
+
+**Work-item dependencies** — a spec may declare `depends_on: [ids]`.
+The wave scheduler never starts an item before its dependencies
+are **kept**; a dependency cycle is refused with the members
+named. An item whose dependency ends rejected/failed/stopped is
+recorded as *failed — dependency not kept*, a run with a verdict,
+never a silent skip.
+
+**Budgets** — `budgets.max_tokens_per_run` /
+`max_cost_usd_per_run` in factory.yaml (or `budget_tokens` /
+`budget_cost_usd` in a spec) cap what one run may spend. Exceeding
+a ceiling stops the run with the reason recorded. A cost ceiling
+applies only when every model call in the run is priced — unknown
+cost never trips a budget, and is never invented to satisfy one.
+
+**PR stage** — with `pr.enabled: true`, a keep verdict opens a
+pull request for the kept branch via `gh` (draft by default). The
+factory **never merges** — merging stays human-only — and a PR
+failure is recorded as a run event, never a verdict change.
+
+**Notifications** — a `notify:` hook (a command that receives the
+event JSON on stdin, and/or a webhook URL) fires on run-finished
+and needs-human. Best-effort by design: a failed notification is
+recorded, never fatal.
+
+**Behavior fixtures** (`osf fixture`) — the migration practice:
+record a command's behavior over declared inputs as a golden file
+(`osf fixture record`), then replay it against a refactor or port
+(`osf fixture check`). Replaying zero cases fails; the file carries
+a SHA-256 so hand-edits are detected, not silently absorbed; cases
+where the new code may legitimately differ go on a **known-gaps
+list that can only shrink** (`osf fixture gap` / `baseline`). A
+spec can declare `fixture: <path>` and the pipeline replays it as
+a gate after acceptance.
+
+**First-run help** — `osf doctor` reports git/gh/harness presence,
+per-stage key configuration, and DB writability before you learn
+by failing; `osf draft "<description>"` has the build model draft
+a spec for editing (the spec gate still judges it); `osf init`
+scaffolds a `specs/EXAMPLE.md` template whose missing fields make
+`osf add`'s refusal itself the tutorial; a spec can also declare a
+`canary` command — proof, per item, that its check can fail.
+
 ## Configuration
 
 One file, `factory.yaml` — models per stage (with families), harness
@@ -264,12 +325,15 @@ intake rules, the ratchet, the human-only list, and paths. See
 
 ```bash
 osf validate    # schema-check factory.yaml (also runs on every load)
+osf doctor      # environment check: git, gh, harness, keys, state DB
 osf harnesses   # which harnesses are available on this machine
 osf models      # configured stage models + families
 osf ratchet     # check-exception count vs the (only-down) baseline
 osf track       # recent runs + scorecard (--agent, --export json)
 osf board       # local web board over the state DB
 osf memory      # list / search / show / digest the episodic memories
+osf draft       # draft a spec from a plain description
+osf fixture     # behavior fixtures: record / check / gap / ungap / baseline
 ```
 
 Exit codes: **0** ok/kept · **1** non-kept verdict, failed gate, or
@@ -283,9 +347,23 @@ harness, model, or intake source unavailable.
   escalation, circuit breaker, parallel waves, post-keep
   verification, deterministic intake, the ratchet gate, cost
   accounting, SQLite state, config validation, all nine harness
-  adapters, and the tracking / board / memory layers are implemented
-  and tested (223 tests, 90% line coverage, including end-to-end
+  adapters, the tracking / board / memory layers, and the v0.4
+  additions (dependencies, budgets, PR stage, notifications,
+  behavior fixtures, doctor, draft, dry-run) are implemented
+  and tested (271 tests, 90% line coverage, including end-to-end
   kept/rejected runs and a proven-parallel wave).
+- The PR stage is verified against a **fake `gh`** (a script on
+  PATH) and an injected runner — no real GitHub PR has been opened
+  by this code in testing, because this environment has no GitHub
+  write need. The command it runs is the real `gh pr create`; the
+  first real use should be watched once.
+- Notifications are verified against a local file sink and a local
+  HTTP sink on 127.0.0.1 — not against a real external webhook.
+- Behavior fixtures compare stdout + exit code exactly; timing,
+  ordering across parallel outputs, and environment-dependent
+  output are the fixture author's problem to normalize in the
+  behavior command, the same caveat the article's team hit with
+  event ordering.
 - The board is a local operations view, not a hosted product: no
   authentication, no TLS, one machine. Its decision buttons are a
   convenience for the same person who could run `osf resume` — the
@@ -306,8 +384,10 @@ harness, model, or intake source unavailable.
   findings. It is one pass, not the multi-pass specialist review
   (call-graph, operational, behavior-diff) that larger factories run.
 - "Kept" means committed on an `osf/<item>-<run>` branch in your
-  repo. Opening pull requests and merging stay with you — merging is
-  a human decision here by design. Post-keep verification re-runs the
+  repo. Since v0.4 the factory can also open a (draft) PR for that
+  branch when you enable it — but merging stays with you: merging
+  is a human decision here by design, and no code path in this
+  project merges. Post-keep verification re-runs the
   item's measure locally; watching a production signal after merge
   (Cowork's factory does this) is not built.
 - Escalation swaps the model only for the built-in loop harness;

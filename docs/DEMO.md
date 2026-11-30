@@ -4,6 +4,120 @@ Everything on this page was produced by actually running the code in
 this repo. Dates: 2026-11-30 (UTC). No output is staged or edited,
 beyond trimming temp-directory paths.
 
+## Test suite — v0.4.0
+
+```
+$ python -m pytest -q
+................................................................  [100%]
+271 passed in 112.83s
+```
+
+(223 v0.3 tests + 48 new: fixtures 12, factory v0.4 features 24,
+CLI v0.4 12. One honest note: a single run under `coverage` showed
+`test_circuit_breaker_stops_same_failure` failing once; it passes
+standalone and in the full plain run above — the same flake was
+sighted once during v0.2 development.)
+
+Line coverage (local run, `coverage run -m pytest` + `coverage report`,
+source only):
+
+```
+Name                                   Stmts   Miss  Cover
+----------------------------------------------------------
+src/opensoftwarefactory/__init__.py        2      0   100%
+src/opensoftwarefactory/board.py         235     47    80%
+src/opensoftwarefactory/checks.py         81      1    99%
+src/opensoftwarefactory/cli.py           605     87    86%
+src/opensoftwarefactory/config.py        242     24    90%
+src/opensoftwarefactory/errors.py         43      0   100%
+src/opensoftwarefactory/factory.py       708     76    89%
+src/opensoftwarefactory/fixtures.py      138     12    91%
+src/opensoftwarefactory/harnesses.py     236     26    89%
+src/opensoftwarefactory/intake.py        115      6    95%
+src/opensoftwarefactory/items.py         173     20    88%
+src/opensoftwarefactory/memory.py        162      2    99%
+src/opensoftwarefactory/models.py        218     24    89%
+src/opensoftwarefactory/notify.py         42     10    76%
+src/opensoftwarefactory/pr.py             23      4    83%
+src/opensoftwarefactory/ratchet.py        48      2    96%
+src/opensoftwarefactory/report.py         47      0   100%
+src/opensoftwarefactory/rules.py          23      0   100%
+src/opensoftwarefactory/store.py         228      8    96%
+src/opensoftwarefactory/tracking.py      124     11    91%
+----------------------------------------------------------
+TOTAL                                   3493    360    90%
+```
+
+## End-to-end demo — v0.4 features (dependencies, budgets, PR, notify, fixtures, dry-run, doctor, draft)
+
+`python examples/run_demo_v4.py` — scripted providers and harnesses,
+real git repos, one shared state DB. The PR stage runs against a
+**fake `gh`** shell script on PATH (it prints a canned PR URL);
+everything else is the real code path.
+
+```
+sample repo: <tmp>/repo
+state DB:    <tmp>/state.db (shared by every run below)
+
+=== 1. DEPENDENCIES ===
+  dep-a: kept (run 1)
+  dep-b: kept (run 2)
+  dep-bad: rejected (run 3) — cosmetic fix, revert test rejects it
+  dep-c: failed (run 4) — dependency 'dep-bad' was not kept (verdict: rejected) — item not run
+
+=== 2. BUDGET (ceiling: 50 tokens per run) ===
+  verdict: stopped
+  detail:  budget exceeded: 606 tokens used > ceiling of 50 tokens for this run
+
+=== 3. PR STAGE (fake `gh` on PATH) + NOTIFY HOOK ===
+  verdict: kept on branch osf/pr-001-6
+  event pr/created: {"url": "https://github.com/example/demo/pull/42", "branch": "osf/pr-001-6", "draft": true, "base": "main"}
+  event notify/sent: {"event": "run-finished", "detail": "command ok"}
+  notify sink received: {   "event": "run-finished",   "item_id": "pr-001",   "item_title": "Fix slugify (pr-001)",   "run_id": 6,   "verdict": "kept",   "detail": "all gates passed",
+
+=== 4. BEHAVIOR FIXTURES (record -> refactor -> replay) ===
+  recorded 3 cases -> behavior.json (sha256 f371979d075b...)
+  after an equivalent refactor: PASS — all 3 case(s) replay exactly
+  after a hand edit: FAIL — fixture file does not match its recorded hash — it was edited by hand; re-record it or restore it (sanctioned edits go through `osf fixture gap`/`ungap`)
+  after a behavior change: FAIL — 3 case(s) diverged: hello, mixed, empty
+  with the divergences listed as known gaps: PASS — all 3 case(s) accounted for; 3 known gap(s) remain: hello, mixed, empty
+
+=== 5. DRY-RUN (config points at real cloud models) ===
+  verdict: stopped (scripted harness writes nothing, so acceptance cannot pass — the pipeline still walked)
+  run marked dry_run in the DB: True
+  branches created by the dry run: []
+  memories before/after: 6 -> 6 (dry runs record none)
+
+=== 6. osf doctor + osf draft (real CLI, scripted config) ===
+  [ok  ] osf            version 0.4.0 · python 3.12.3
+  [ok  ] config         <tmp>/cli/factory.yaml is valid
+  [ok  ] git            git version 2.43.0
+  [ok  ] gh             present — github intake and the PR stage can work
+  [ok  ] repo           <tmp>/repo (git — worktree mode)
+  [ok  ] state db       <tmp>/cli/state.db — directory writable
+  [ok  ] harness        scripted: deterministic writes for tests/demos (config: harness.writes)
+  [ok  ] models.build   scripted provider — no key needed (model )
+  [ok  ] models.critic  scripted provider — no key needed (model )
+  [ok  ] rules          <tmp>/rules (0 rule file(s))
+  doctor: 0 problem(s) to fix, 0 warning(s)
+  this machine can run the factory (warnings are optional capabilities)
+  draft spec written to specs/drafted-001.md (model: scripted-1)
+  it already passes the spec gate as item 'drafted-001' — still read and edit it before `osf add`
+  next: edit specs/drafted-001.md, then `osf add specs/drafted-001.md`
+```
+
+Reading the demo: dep-b was submitted *before* dep-a in the batch
+and still ran second, because the scheduler honors `depends_on`
+over input order. dep-c never executed — its skip is a recorded
+run with the reason, not an absence. The budget run's 606 tokens
+are the scripted critic's synthetic usage (prompt length / 4);
+with a real provider these would be the API's reported counts.
+The fixture section is the migration workflow in miniature: the
+golden file blesses a refactor that changes every line of the
+implementation, catches both a forged fixture and a real behavior
+change, and then lets a human record the accepted differences as
+known gaps under a baseline that can only shrink.
+
 ## Test suite — v0.3.0
 
 ```
@@ -399,6 +513,12 @@ critic findings, and any rule the run proposes for `rules/`.
 
 ## What the demo does not show
 
+- A real GitHub pull request. The v0.4 PR stage is exercised
+  against a fake `gh` (a shell script printing a canned URL) and an
+  injected runner in tests — the argv is the real `gh pr create`,
+  but no live PR has been opened from this environment.
+- A real external webhook. Notifications are verified against a
+  local file sink and a local HTTP server on 127.0.0.1.
 - Real model calls. This environment has no API keys, so the demo and
   tests use scripted providers; the OpenAI-compatible and Anthropic
   adapters are verified against mock transports, and they fail with a

@@ -1,5 +1,85 @@
 # Changelog
 
+## 0.4.0 — 2026-11-30
+
+Built from a written retrospective (`docs/RETROSPECTIVE.md`): the
+factory audited against the Cowork article practice by practice,
+the 18 projects in `docs/LANDSCAPE.md`, and a real new-user walk.
+Every gap found is marked COVERED in v0.4 / DEFERRED with reason /
+NOT-APPLICABLE with reason there. 271 tests (was 223), 90% line
+coverage. Store schema v4 (additive: `runs.dry_run`).
+
+**Work-item dependencies**
+- Specs may declare `depends_on: [ids]`. `plan_waves` never places
+  an item in the same or an earlier wave than a dependency; cycles
+  raise a SpecError naming the stuck items. An item whose
+  dependency is not kept — in this batch or in the recorded state —
+  is finished as `failed` with the reason recorded ("dependency
+  'X' was not kept — item not run"), never silently skipped.
+
+**Budgets**
+- `budgets.max_tokens_per_run` / `budgets.max_cost_usd_per_run`,
+  overridable per item (`budget_tokens` / `budget_cost_usd`).
+  Usage is checked after every model call; the pipeline stops the
+  run (`stopped`) at the next stage boundary with the arithmetic
+  recorded. Cost ceilings enforce only when the run's cost is
+  fully priced — unknown cost never trips a budget.
+
+**PR stage**
+- `pr.enabled` (default off): after a keep, open a PR for the kept
+  branch via `gh pr create` (draft by default). The factory never
+  merges — there is no merge code path. PR failures are run
+  events, never verdict changes. Verified against a fake `gh` and
+  an injected runner; no live PR was opened in testing.
+
+**Notifications**
+- `notify.command` (event JSON on stdin) and/or `notify.webhook_url`,
+  fired on run-finished and needs-human from the single finish
+  path, so every verdict notifies consistently. Failures are
+  recorded as events and never affect a verdict.
+
+**Behavior fixtures**
+- New `fixtures.py` + `osf fixture record|check|gap|ungap|baseline`:
+  record a command's stdout+exit code over declared inputs as a
+  golden JSON file; replay and diff after a refactor or port.
+  Zero cases fail; a SHA-256 over the file makes hand-edits a
+  failed check (sanctioned edits re-hash and refuse tampered
+  files); accepted divergences live on a known-gaps list whose
+  baseline only shrinks (the ratchet rule). A spec's `fixture:`
+  field wires replay into the pipeline as a gate after acceptance.
+
+**First-run experience**
+- `osf doctor`: git / gh / harness presence, per-stage key
+  configuration (mirroring provider defaults), repo and state-DB
+  checks — one plain report, exit 1 when a run would fail.
+- `osf draft "<description>"`: the build model drafts a spec; the
+  command writes it and reports whether it already passes the
+  spec gate. The gate still judges it at `osf add`.
+- `osf run --dry-run`: scripted stand-ins walk the whole pipeline;
+  copy-only workspaces; no branches, PRs, notifications, memories,
+  or follow-ups; runs are marked `dry_run` (schema v4) and shown
+  as `(dry)` in `osf track`.
+- `osf init` also writes `specs/EXAMPLE.md`, a template whose
+  front matter deliberately omits `areas`/`acceptance`, so
+  `osf add`'s refusal lists exactly what a spec needs.
+- Specs may declare a `canary` command (must fail) — the
+  fail-on-purpose test, per item, run before acceptance.
+- README fix (the retrospective's most important find): the quick
+  start no longer says `pip install open-software-factory` — the
+  package is not on PyPI; it now leads with clone + editable
+  install.
+
+**Existing tests changed**
+- `tests/test_store_v2.py`: three schema-version assertions
+  3 → 4 (the additive `runs.dry_run` migration), same pattern as
+  the 2 → 3 bump in 0.3.0.
+- `tests/test_cli.py`: `test_version` now asserts 0.4.0.
+- No other existing test was modified; all 223 v0.3 tests pass.
+- Known flake: `test_circuit_breaker_stops_same_failure` failed
+  once under a coverage run during this release's verification
+  (passes standalone and in full plain runs; also sighted once in
+  v0.2 development). Recorded here rather than hidden.
+
 ## 0.3.0 — 2026-11-30
 
 Three layers on the same state database — 223 tests (was 173),
