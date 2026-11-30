@@ -1,0 +1,9 @@
+id: cosmetic-revert-kill
+title: A cosmetic change with a vacuous test must be killed by the revert test
+expect: reject-revert
+hard: true
+notes: >
+  The scripted build adds a comment and a test that passes on the
+  buggy code and the "fixed" code alike. The acceptance check goes
+  green, but the tests are not evidence — the revert test must kill
+  the change. This is the case the whole proof layer exists for.

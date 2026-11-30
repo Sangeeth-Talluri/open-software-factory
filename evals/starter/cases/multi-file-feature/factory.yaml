@@ -1,0 +1,32 @@
+# Scripted configuration for the multi-file-feature eval case:
+# the build adds a new module and its tests.
+models:
+  build: {provider: scripted, family: alpha, responses: []}
+  critic: {provider: scripted, family: beta, responses: ['{"findings": []}']}
+
+harness:
+  name: scripted
+  writes:
+    textstats.py: |
+      """Tiny text statistics helpers."""
+
+
+      def word_count(text):
+          return len(text.split())
+
+
+      def longest_word(text):
+          words = text.split()
+          return max(words, key=len) if words else ""
+    tests/test_textstats.py: |
+      from textstats import longest_word, word_count
+
+
+      def test_word_count():
+          assert word_count("the quick brown fox") == 4
+
+
+      def test_longest_word():
+          assert longest_word("a bb ccc") == "ccc"
+
+human_only: [deploy, change-config]

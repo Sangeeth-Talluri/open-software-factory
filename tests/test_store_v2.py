@@ -27,11 +27,11 @@ def test_journal_mode_is_wal(tmp_path):
 
 def test_schema_version_stamped_in_meta(tmp_path):
     s = Store(tmp_path / "state.db")
-    assert SCHEMA_VERSION == 4
-    assert s.schema_version == 4
+    assert SCHEMA_VERSION == 5
+    assert s.schema_version == 5
     row = s.db.execute(
         "SELECT value FROM meta WHERE key='schema_version'").fetchone()
-    assert row is not None and int(row[0]) == 4
+    assert row is not None and int(row[0]) == 5
     s.close()
 
 
@@ -42,7 +42,7 @@ def test_reopen_keeps_version_and_data(tmp_path):
     s.close()
 
     s2 = Store(db)
-    assert s2.schema_version == 4
+    assert s2.schema_version == 5
     assert s2.get_item("i1")["title"] == "Title"
     assert [e["stage"] for e in s2.run_events(run_id)] == ["build"]
     s2.close()

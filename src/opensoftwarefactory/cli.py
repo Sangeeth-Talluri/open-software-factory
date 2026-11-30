@@ -25,6 +25,10 @@
     osf ratchet                   check-exception ratchet gate status
     osf harnesses                 list harnesses and their availability
     osf models                    show configured stage models + families
+    osf eval run|list|baseline|compare|gate|export
+                                  evaluate the factory itself against
+                                  a golden suite (scorecard, gate,
+                                  OpenAgentEval export)
 
 Exit codes: 0 ok / kept · 1 run finished with a non-kept verdict, a
 failed gate, or a usage error · 2 spec or configuration error (no
@@ -48,7 +52,10 @@ from pathlib import Path
 
 from . import __version__
 from .config import DEFAULT_CONFIG, load_config, validate_config_file
-from .errors import OSFError
+from .errors import EvalError, OSFError
+from .evals import (compare_scorecards, export_oae, gate_decision,
+                    load_suite, render_comparison, render_scorecard,
+                    run_suite)
 from .harnesses import (AiderHarness, ClaudeCodeHarness, CodexHarness,
                         CopilotCliHarness, GeminiCliHarness, HarnessUnavailable,
                         OpenHandsHarness, ShellHarness)
@@ -572,6 +579,103 @@ _KEY_ENV_DEFAULTS = {
 }
 
 
+def cmd_eval(args) -> int:
+    config = load_config(args.config)
+    store = Store(config.state_db)
+    try:
+        if args.eval_cmd == "run":
+            suite_dir = args.suite or (
+                str(config.eval_suite) if config.eval_suite else None)
+            if not suite_dir:
+                raise EvalError(
+                    "no suite given: pass --suite <dir> or set eval.suite "
+                    "in the config")
+            suite = load_suite(suite_dir)
+            k = args.k if args.k is not None else config.eval_k
+            card = run_suite(config, suite, k=k, only_case=args.case,
+                             store=store, progress=print)
+            print()
+            print(render_scorecard(card))
+            print(f"\nscorecard stored as eval run {card['eval_run_id']} "
+                  f"in {config.state_db}")
+            return 0
+        if args.eval_cmd == "list":
+            runs = store.list_eval_runs(args.suite)
+            if not runs:
+                print("no eval runs recorded")
+                return 0
+            for r in runs:
+                t = r["summary"].get("totals") or {}
+                mark = " [baseline]" if r["is_baseline"] else ""
+                rate = (f"{t['resolved_rate']:.0%}"
+                        if "resolved_rate" in t else "?")
+                print(f"eval run {r['id']}: suite {r['suite_id']!r} k={r['k']} "
+                      f"fingerprint {r['fingerprint']} resolved {rate}{mark}")
+            return 0
+        if args.eval_cmd in ("baseline", "compare", "gate", "export"):
+            suite_id = args.suite
+            if args.eval_cmd == "baseline":
+                run = (store.get_eval_run(args.run) if args.run
+                       else store.latest_eval_run(suite_id) if suite_id
+                       else None)
+                if run is None and suite_id is None:
+                    raise EvalError("--suite <suite-id> is required "
+                                    "(or --run <eval-run-id>)")
+                if run is None:
+                    raise EvalError(f"no eval runs recorded for suite {suite_id!r}")
+                marked = store.set_eval_baseline(run["id"])
+                print(f"eval run {marked['id']} is now the baseline for "
+                      f"suite {marked['suite_id']!r}")
+                return 0
+            if not suite_id:
+                raise EvalError("--suite <suite-id> is required")
+            if args.eval_cmd == "export":
+                latest = store.latest_eval_run(suite_id)
+                if latest is None:
+                    raise EvalError(f"no eval runs recorded for suite {suite_id!r}")
+                run_id = args.run or latest["id"]
+                result = export_oae(store, run_id, args.out)
+                print(f"exported {result['traces']} trace(s) for "
+                      f"{result['cases']} case(s) from eval run {run_id}")
+                print(f"  traces:  {result['traces_path']}")
+                print(f"  dataset: {result['dataset_path']}")
+                if result["skipped"]:
+                    print("  skipped (per-rep state DB missing): "
+                          + ", ".join(result["skipped"]))
+                print("grade them with OpenAgentEval, e.g.:")
+                print(f"  oae replay --traces {result['traces_path']} "
+                      f"--dataset {result['dataset_path']} "
+                      "--evaluators final_state_match,max_steps,loop_detection "
+                      "--out <dir>")
+                return 0
+            baseline = store.baseline_eval_run(suite_id)
+            if baseline is None:
+                raise EvalError(
+                    f"no baseline for suite {suite_id!r} — run `osf eval run` "
+                    "then `osf eval baseline --suite " + suite_id + "`")
+            current = store.latest_eval_run(suite_id)
+            if current is None or current["id"] == baseline["id"]:
+                raise EvalError(
+                    "no eval run newer than the baseline to compare — "
+                    "run `osf eval run` first")
+            if args.eval_cmd == "compare":
+                print(render_comparison(
+                    compare_scorecards(baseline["summary"], current["summary"])))
+                return 0
+            decision = gate_decision(baseline["summary"], current["summary"])
+            print(render_comparison(decision["comparison"]))
+            if decision["passed"]:
+                print("\nGATE: PASS — the candidate may replace the baseline.")
+                return 0
+            print("\nGATE: FAIL — the candidate is reverted. Reasons:")
+            for reason in decision["reasons"]:
+                print(f"  - {reason}")
+            return 1
+        raise EvalError(f"unknown eval subcommand: {args.eval_cmd}")
+    finally:
+        store.close()
+
+
 def cmd_doctor(args) -> int:
     """Environment check (v0.4): the first thing a new user runs.
     Plain report, no fixes applied. FAIL = a run would fail; warn =
@@ -885,6 +989,30 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("doctor", help="environment check (git, gh, harnesses, keys, DB)")
     p.set_defaults(fn=cmd_doctor)
+
+    p = sub.add_parser("eval", help="evaluate the factory itself against a golden suite")
+    esub = p.add_subparsers(dest="eval_cmd", required=True)
+    ep = esub.add_parser("run", help="run a golden suite through the real pipeline")
+    ep.add_argument("--suite", help="suite directory (default: eval.suite from the config)")
+    ep.add_argument("--k", type=int, default=None,
+                    help="repetitions per case (default: eval.k from the config; "
+                    "pass^k needs k >= 2)")
+    ep.add_argument("--case", help="run only this case id")
+    ep = esub.add_parser("list", help="list recorded eval runs")
+    ep.add_argument("--suite", help="only this suite id")
+    ep = esub.add_parser("baseline", help="mark an eval run as its suite's baseline")
+    ep.add_argument("--suite", help="suite id (marks its latest run)")
+    ep.add_argument("--run", type=int, help="eval run id to mark")
+    ep = esub.add_parser("compare", help="compare the latest run against the baseline")
+    ep.add_argument("--suite", required=True, help="suite id")
+    ep = esub.add_parser("gate", help="apply the keep/revert gate to the latest run")
+    ep.add_argument("--suite", required=True, help="suite id")
+    ep = esub.add_parser("export", help="export eval traces in OpenAgentEval's import format")
+    ep.add_argument("--suite", required=True, help="suite id")
+    ep.add_argument("--run", type=int, help="eval run id (default: the suite's latest)")
+    ep.add_argument("--out", required=True,
+                    help="output directory for traces.jsonl + dataset.jsonl")
+    p.set_defaults(fn=cmd_eval)
 
     p = sub.add_parser("draft", help="draft a spec from a plain description (build model)")
     p.add_argument("description")

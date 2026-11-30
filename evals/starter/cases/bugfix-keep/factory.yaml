@@ -1,0 +1,35 @@
+# Scripted configuration for the bugfix-keep eval case: the build
+# applies the real fix plus real tests; the critic (a different
+# family, as the factory requires) finds nothing.
+models:
+  build: {provider: scripted, family: alpha, responses: []}
+  critic: {provider: scripted, family: beta, responses: ['{"findings": []}']}
+
+harness:
+  name: scripted
+  writes:
+    stringtools.py: |
+      """Tiny string helpers."""
+
+      import re
+
+
+      def slugify(text):
+          text = re.sub(r"[^a-z0-9]+", "-", text.lower())
+          return text.strip("-")
+    tests/test_stringtools.py: |
+      from stringtools import slugify
+
+
+      def test_lowercases():
+          assert slugify("Hello World") == "hello-world"
+
+
+      def test_strips_punctuation():
+          assert slugify("Hello, World!") == "hello-world"
+
+
+      def test_empty():
+          assert slugify("   ") == ""
+
+human_only: [deploy, change-config]

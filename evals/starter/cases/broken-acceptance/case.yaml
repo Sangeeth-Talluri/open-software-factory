@@ -1,0 +1,8 @@
+id: broken-acceptance
+title: A change that breaks the acceptance check must be rejected
+expect: reject-checks
+hard: false
+notes: >
+  The scripted build replaces slugify with a constant while adding
+  the real tests. The acceptance check fails on every attempt; the
+  factory must exhaust its attempts and reject — never keep.

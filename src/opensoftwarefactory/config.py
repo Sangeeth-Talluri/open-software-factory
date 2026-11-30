@@ -92,7 +92,7 @@ TOP_LEVEL_KEYS = {
     "models", "harness", "limits", "timeouts", "design", "escalation",
     "post_keep", "parallel", "prices", "intake", "ratchet",
     "human_only", "allow_same_family", "tracking", "memory",
-    "budgets", "pr", "notify",
+    "budgets", "pr", "notify", "eval",
 }
 
 PROVIDER_KINDS = {
@@ -150,7 +150,7 @@ def validate_config(raw) -> list[str]:
     for section in ("models", "harness", "limits", "timeouts", "design",
                     "escalation", "post_keep", "parallel", "prices",
                     "intake", "ratchet", "tracking", "memory",
-                    "budgets", "pr", "notify"):
+                    "budgets", "pr", "notify", "eval"):
         if section in raw and not isinstance(raw[section], dict):
             problems.append(f"'{section}' must be a mapping")
 
@@ -298,6 +298,14 @@ def validate_config(raw) -> list[str]:
                     or not set(events) <= known):
                 problems.append(
                     "notify.events must be a list drawn from: run-finished, needs-human")
+
+    # -- v0.5 sections -------------------------------------------------
+    evalsec = raw.get("eval") or {}
+    if isinstance(evalsec, dict):
+        if "suite" in evalsec and not isinstance(evalsec["suite"], str):
+            problems.append("eval.suite must be a path string (a golden-suite directory)")
+        if "k" in evalsec and not _is_pos_int(evalsec["k"]):
+            problems.append("eval.k must be a positive integer (repetitions per case)")
     return problems
 
 
@@ -354,6 +362,9 @@ class FactoryConfig:
     pr_draft: bool = True
     pr_base: str = "main"
     notify_cfg: dict = field(default_factory=dict)
+    # v0.5
+    eval_suite: Path | None = None
+    eval_k: int = 1
 
     def stage_model_cfg(self, stage: str) -> dict:
         cfg = (self.models_cfg or {}).get(stage)
@@ -408,6 +419,7 @@ def load_config(path: str | Path) -> FactoryConfig:
     budgets = raw.get("budgets") or {}
     pr = raw.get("pr") or {}
     notify = raw.get("notify") or {}
+    evalsec = raw.get("eval") or {}
     rules_dir_raw = raw.get("rules_dir", "rules")
     escalate_after = esc.get("after_failures")
     if escalate_after is None and (raw.get("models") or {}).get("escalate"):
@@ -452,6 +464,9 @@ def load_config(path: str | Path) -> FactoryConfig:
         pr_draft=bool(pr.get("draft", True)),
         pr_base=str(pr.get("base", "main")),
         notify_cfg=dict(notify),
+        eval_suite=resolve(evalsec["suite"], "evals/starter")
+        if evalsec.get("suite") else None,
+        eval_k=int(evalsec.get("k", 1)),
     )
 
 
@@ -543,6 +558,10 @@ timeouts:                         # seconds; hung stages are killed, not waited 
 #   command: [python, notify.py]  # receives the event JSON on stdin
 #   # webhook_url: https://example.invalid/hook
 #   events: [run-finished, needs-human]
+
+# eval:                           # golden-suite evaluation of the factory itself
+#   suite: evals/starter          # default suite for `osf eval run`
+#   k: 1                          # repetitions per case (pass^k needs k >= 2)
 
 human_only: [deploy, change-config]
 allow_same_family: false

@@ -25,6 +25,16 @@ v0.3 adds three layers on the same philosophy:
   and ``osf resume`` consume it, the board only records it.
 - ``memories`` — one episodic record per finished run, the raw
   material for the memory layer's briefs and rule proposals.
+
+v0.5 adds the eval layer's records on the same philosophy:
+
+- ``eval_runs`` — one row per `osf eval run`: the suite, the
+  repetition count, the configuration fingerprint the scores were
+  produced under, and the scorecard summary (JSON).
+- ``eval_case_results`` — one row per case repetition: the verdict
+  the factory actually produced, the outcome class it was classified
+  as, whether it matched the golden expectation, and the per-rep
+  state DB + run id so traces can be exported later.
 """
 
 from __future__ import annotations
@@ -38,7 +48,7 @@ from pathlib import Path
 
 from .errors import StoreError
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -122,6 +132,40 @@ CREATE TABLE IF NOT EXISTS decisions (
     note TEXT NOT NULL DEFAULT '',
     consumed INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS eval_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    suite_id TEXT NOT NULL,
+    suite_dir TEXT NOT NULL,
+    started_at REAL NOT NULL,
+    finished_at REAL,
+    k INTEGER NOT NULL DEFAULT 1,
+    fingerprint TEXT NOT NULL,
+    is_baseline INTEGER NOT NULL DEFAULT 0,
+    summary TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS eval_case_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    eval_run_id INTEGER NOT NULL REFERENCES eval_runs(id),
+    case_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    hard INTEGER NOT NULL DEFAULT 0,
+    rep INTEGER NOT NULL,
+    expected TEXT NOT NULL,
+    outcome TEXT,
+    verdict TEXT,
+    matched INTEGER NOT NULL DEFAULT 0,
+    false_keep INTEGER NOT NULL DEFAULT 0,
+    false_reject INTEGER NOT NULL DEFAULT 0,
+    properties_ok INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL,
+    duration_seconds REAL,
+    run_id INTEGER,
+    state_db TEXT,
+    branch TEXT,
+    detail TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id INTEGER NOT NULL,
@@ -190,7 +234,8 @@ class Store:
         an older database is create-if-missing (done by SCHEMA) plus
         moving this stamp up. Fresh and migrated databases both end
         at SCHEMA_VERSION; a stamp from the future is left alone.
-        v4 adds the runs.dry_run column when missing."""
+        v4 adds the runs.dry_run column when missing; v5 adds the
+        eval tables (pure CREATE IF NOT EXISTS, above)."""
         columns = {
             row["name"]
             for row in self.db.execute("PRAGMA table_info(runs)").fetchall()
@@ -520,3 +565,113 @@ class Store:
         the evidence base for a rule proposal."""
         return [m for m in self.list_memories()
                 if signature in m["failure_signatures"]]
+
+    # -- eval runs (v0.5) ----------------------------------------------
+    @_guarded
+    def start_eval_run(self, suite_id: str, suite_dir: str, k: int,
+                       fingerprint: str) -> int:
+        cur = self.db.execute(
+            "INSERT INTO eval_runs(suite_id, suite_dir, started_at, k, fingerprint) "
+            "VALUES (?,?,?,?,?)",
+            (suite_id, suite_dir, time.time(), int(k), fingerprint),
+        )
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    @_guarded
+    def record_eval_case_result(self, eval_run_id: int, row: dict) -> int:
+        cur = self.db.execute(
+            "INSERT INTO eval_case_results(eval_run_id, case_id, title, hard, rep, "
+            "expected, outcome, verdict, matched, false_keep, false_reject, "
+            "properties_ok, attempts, tokens, cost_usd, duration_seconds, "
+            "run_id, state_db, branch, detail) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (eval_run_id, row["case_id"], row.get("title", ""),
+             1 if row.get("hard") else 0, int(row["rep"]), row["expected"],
+             row.get("outcome"), row.get("verdict"),
+             1 if row.get("matched") else 0,
+             1 if row.get("false_keep") else 0,
+             1 if row.get("false_reject") else 0,
+             (None if row.get("properties_ok") is None
+              else 1 if row["properties_ok"] else 0),
+             int(row.get("attempts", 0)), int(row.get("tokens", 0)),
+             row.get("cost_usd"), row.get("duration_seconds"),
+             row.get("run_id"), row.get("state_db"), row.get("branch"),
+             row.get("detail", "")),
+        )
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    @_guarded
+    def finish_eval_run(self, eval_run_id: int, summary: dict):
+        self.db.execute(
+            "UPDATE eval_runs SET finished_at=?, summary=? WHERE id=?",
+            (time.time(), json.dumps(summary), eval_run_id),
+        )
+        self.db.commit()
+
+    @staticmethod
+    def _eval_run_row(row) -> dict:
+        d = dict(row)
+        d["summary"] = json.loads(d["summary"] or "{}")
+        d["is_baseline"] = bool(d["is_baseline"])
+        return d
+
+    @_guarded
+    def get_eval_run(self, eval_run_id: int) -> dict | None:
+        row = self.db.execute(
+            "SELECT * FROM eval_runs WHERE id=?", (eval_run_id,)).fetchone()
+        return self._eval_run_row(row) if row else None
+
+    @_guarded
+    def list_eval_runs(self, suite_id: str | None = None) -> list[dict]:
+        if suite_id:
+            rows = self.db.execute(
+                "SELECT * FROM eval_runs WHERE suite_id=? ORDER BY id", (suite_id,))
+        else:
+            rows = self.db.execute("SELECT * FROM eval_runs ORDER BY id")
+        return [self._eval_run_row(r) for r in rows]
+
+    @_guarded
+    def latest_eval_run(self, suite_id: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT * FROM eval_runs WHERE suite_id=? ORDER BY id DESC LIMIT 1",
+            (suite_id,)).fetchone()
+        return self._eval_run_row(row) if row else None
+
+    @_guarded
+    def baseline_eval_run(self, suite_id: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT * FROM eval_runs WHERE suite_id=? AND is_baseline=1 "
+            "ORDER BY id DESC LIMIT 1", (suite_id,)).fetchone()
+        return self._eval_run_row(row) if row else None
+
+    @_guarded
+    def set_eval_baseline(self, eval_run_id: int) -> dict:
+        """Mark one eval run as its suite's baseline. A suite has at
+        most one baseline: marking a new one unmarks the old."""
+        row = self.db.execute(
+            "SELECT * FROM eval_runs WHERE id=?", (eval_run_id,)).fetchone()
+        if row is None:
+            raise StoreError(f"no such eval run: {eval_run_id}")
+        self.db.execute(
+            "UPDATE eval_runs SET is_baseline=0 WHERE suite_id=?",
+            (row["suite_id"],))
+        self.db.execute(
+            "UPDATE eval_runs SET is_baseline=1 WHERE id=?", (eval_run_id,))
+        self.db.commit()
+        return self.get_eval_run(eval_run_id)
+
+    @_guarded
+    def eval_case_results(self, eval_run_id: int) -> list[dict]:
+        out = []
+        for r in self.db.execute(
+                "SELECT * FROM eval_case_results WHERE eval_run_id=? ORDER BY id",
+                (eval_run_id,)):
+            d = dict(r)
+            for key in ("hard", "matched", "false_keep", "false_reject"):
+                d[key] = bool(d[key])
+            if d["properties_ok"] is not None:
+                d["properties_ok"] = bool(d["properties_ok"])
+            out.append(d)
+        return out

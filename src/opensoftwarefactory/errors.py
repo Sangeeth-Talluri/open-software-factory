@@ -13,7 +13,8 @@ code  kinds                   meaning
       IntakeError,
       RatchetError
 2     SpecError,            the user gave the factory something
-      ConfigError           invalid: no work was started
+      ConfigError,          invalid: no work was started
+      EvalError
 3     ProviderError,        a model provider or harness is missing,
       HarnessError          unconfigured, or unreachable
 ====  ====================  ==========================================
@@ -46,6 +47,13 @@ class ConfigError(OSFError, ValueError):
 
     exit_code = 2
     kind = "config"
+
+
+class EvalError(OSFError, ValueError):
+    """An eval suite, case, or eval-run reference is invalid."""
+
+    exit_code = 2
+    kind = "eval"
 
 
 class ProviderError(OSFError, RuntimeError):

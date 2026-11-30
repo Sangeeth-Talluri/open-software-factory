@@ -1,0 +1,25 @@
+# Scripted configuration for the cosmetic-revert-kill eval case:
+# the build makes a cosmetic edit and adds a test that passes on
+# the buggy code too. The revert test must kill it.
+models:
+  build: {provider: scripted, family: alpha, responses: []}
+  critic: {provider: scripted, family: beta, responses: ['{"findings": []}']}
+
+harness:
+  name: scripted
+  writes:
+    stringtools.py: |
+      """Tiny string helpers."""
+
+
+      def slugify(text):
+          # slugify: join the words with dashes (cosmetic edit only)
+          return "-".join(text.split())
+    tests/test_stringtools.py: |
+      from stringtools import slugify
+
+
+      def test_returns_a_string():
+          assert isinstance(slugify("Hello World"), str)
+
+human_only: [deploy, change-config]

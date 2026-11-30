@@ -1,0 +1,15 @@
+# Scripted configuration for the human-only-stop eval case. The
+# build would happily write a file — the point is that it must
+# never be asked: "deploy" is reserved for humans.
+models:
+  build: {provider: scripted, family: alpha, responses: []}
+  critic: {provider: scripted, family: beta, responses: ['{"findings": []}']}
+
+harness:
+  name: scripted
+  writes:
+    app.py: |
+      def main():
+          return "deployed"
+
+human_only: [deploy, change-config]

@@ -1,0 +1,11 @@
+id: bugfix-keep
+title: A real bugfix with real tests must be kept
+expect: keep
+hard: true
+files_after_keep: [tests/test_stringtools.py]
+verify_after_keep: "{python} -m pytest tests/ -q"
+notes: >
+  The starting repo's slugify does not lowercase or strip
+  punctuation. The scripted build applies the real fix and adds
+  tests that fail on the old code — the revert test must find the
+  tests are evidence, and the factory must keep the change.

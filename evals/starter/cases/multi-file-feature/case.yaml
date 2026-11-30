@@ -1,0 +1,11 @@
+id: multi-file-feature
+title: A multi-file feature must be kept with its expected files present
+expect: keep
+hard: false
+files_after_keep: [textstats.py, tests/test_textstats.py]
+verify_after_keep: "{python} -m pytest tests/ -q"
+notes: >
+  The starting repo has only a hello module. The scripted build
+  adds a new textstats module and its tests. Reverting removes the
+  new module, so the tests fail without it — the keep is proven,
+  and both expected files must exist on the kept branch.

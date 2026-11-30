@@ -1,0 +1,32 @@
+# Scripted configuration for the broken-acceptance eval case: the
+# build writes a slugify that returns a constant — the real tests
+# fail on every attempt.
+models:
+  build: {provider: scripted, family: alpha, responses: []}
+  critic: {provider: scripted, family: beta, responses: ['{"findings": []}']}
+
+harness:
+  name: scripted
+  writes:
+    stringtools.py: |
+      """Tiny string helpers."""
+
+
+      def slugify(text):
+          return "slug"
+    tests/test_stringtools.py: |
+      from stringtools import slugify
+
+
+      def test_lowercases():
+          assert slugify("Hello World") == "hello-world"
+
+
+      def test_strips_punctuation():
+          assert slugify("Hello, World!") == "hello-world"
+
+
+      def test_empty():
+          assert slugify("   ") == ""
+
+human_only: [deploy, change-config]
