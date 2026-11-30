@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "open-software-factory"
-version = "0.1.0"
+version = "0.2.0"
 description = "An open software factory: spec-gated, honestly checked, cross-model reviewed automated code changes — on any model and any agent harness."
 readme = "README.md"
 license = { text = "MIT" }

@@ -1,5 +1,7 @@
 # OpenSoftwareFactory — example configuration.
 # Copy to your project root as factory.yaml and adjust.
+# `osf validate` schema-checks this file; `osf run` refuses to start
+# on an invalid one.
 repo: .
 workspace_root: .osf/workspaces
 state_db: .osf/state.db
@@ -8,8 +10,11 @@ rules_dir: rules
 
 models:
   build:
-    # Any OpenAI-compatible endpoint: OpenAI, Groq, Together, a local
-    # vLLM/llama.cpp server — or Ollama (provider: ollama, no key).
+    # Any OpenAI-compatible endpoint: OpenAI, Groq, Together, Mistral,
+    # Cohere, a local vLLM/llama.cpp server — or Ollama (provider:
+    # ollama, no key). Native adapters also exist for Anthropic,
+    # Google Gemini (provider: gemini), and Azure OpenAI
+    # (provider: azure, needs base_url + deployment as model).
     provider: openai-compatible
     model: gpt-5.1-codex
     family: openai
@@ -22,15 +27,56 @@ models:
     model: claude-sonnet-4-5
     family: anthropic
     api_key_env: ANTHROPIC_API_KEY
+  # design:                      # optional; the design stage's model
+  #   provider: anthropic        # (defaults to the build model)
+  #   model: claude-sonnet-4-5
+  #   family: anthropic
+  # escalate:                    # optional; stronger model for retries
+  #   provider: openai-compatible
+  #   model: gpt-5.1
+  #   family: openai             # must also differ from the critic's
+  #   api_key_env: OPENAI_API_KEY
 
 harness:
-  name: builtin        # builtin | claude-code | codex | aider | shell | scripted
+  name: builtin        # builtin | claude-code | codex | aider |
+                       # gemini-cli | copilot-cli | openhands | shell | scripted
   max_steps: 25
   # command: "my-agent --task {prompt} --dir {workspace}"   # for name: shell
 
 limits:
   max_attempts: 3
   same_failure_limit: 3
+  max_workers: 4       # items in a conflict-free wave run in parallel
+
+timeouts:              # seconds; a hung stage is killed and recorded
+  check: 600
+  harness: 1800
+  model: 300
+
+# design:
+#   required: true     # design.md stage before build; critic reviews it
+
+# escalation:
+#   after_failures: 2  # swap to models.escalate after N failed attempts
+
+# post_keep:
+#   enabled: true
+#   delay_seconds: 0   # re-measure the signal this long after a keep;
+#                      # a regression files a follow-up draft work item
+
+# prices:              # USD per 1M tokens, for cost accounting in reports.
+#   gpt-5.1-codex:     # Omit a model (or leave a price null) and its
+#     input_per_mtok: 1.25    # cost is reported as "unknown" — never
+#     output_per_mtok: 10.0   # invented.
+
+# intake:              # deterministic signal -> draft work item rules
+#   github_label: osf          # osf intake github
+#   ci_command: "python -m pytest -q"   # osf intake ci
+#   size_budget_lines: 1000    # osf intake size
+
+# ratchet:             # check exceptions: one file per exception; the
+#   exceptions_dir: .osf/exceptions   # baseline can only go down
+#   baseline_file: .osf/ratchet-baseline
 
 # Actions the factory never performs itself. An item (or an agent)
 # that needs one stops the run with a needs-human verdict.

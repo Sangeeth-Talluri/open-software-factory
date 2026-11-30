@@ -149,7 +149,7 @@ Column totals (18 OSS projects):
 **Not gaps:** model lock-in is dead (12 yes, 6 partial, 0 locked),
 and harness-agnosticism is the clear 2025–26 trend (OpenHands,
 spec-kit, BMAD, Attractor, coleam00, SWE-AF). OpenSoftwareFactory
-treats both as table stakes — any model per stage, five harness
+treats both as table stakes — any model per stage, nine harness
 adapters — and competes on the verification practices above.
 
 ## Two cautionary tales from the survey

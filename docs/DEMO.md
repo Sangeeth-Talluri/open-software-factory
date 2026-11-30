@@ -4,7 +4,93 @@ Everything on this page was produced by actually running the code in
 this repo. Dates: 2026-11-30 (UTC). No output is staged or edited,
 beyond trimming temp-directory paths.
 
-## Test suite
+## Test suite — v0.2.0
+
+```
+$ python -m pytest -q
+................................................................  [100%]
+173 passed in 43.73s
+```
+
+Line coverage (same run, `coverage run -m pytest` + `coverage report`):
+
+```
+Name                                   Stmts   Miss  Cover
+----------------------------------------------------------
+src/opensoftwarefactory/__init__.py        2      0   100%
+src/opensoftwarefactory/checks.py         81      1    99%
+src/opensoftwarefactory/cli.py           253     42    83%
+src/opensoftwarefactory/config.py        190     22    88%
+src/opensoftwarefactory/errors.py         35      0   100%
+src/opensoftwarefactory/factory.py       485     60    88%
+src/opensoftwarefactory/harnesses.py     236     26    89%
+src/opensoftwarefactory/intake.py        115      6    95%
+src/opensoftwarefactory/items.py         140     15    89%
+src/opensoftwarefactory/models.py        218     24    89%
+src/opensoftwarefactory/ratchet.py        48      2    96%
+src/opensoftwarefactory/report.py         47      0   100%
+src/opensoftwarefactory/rules.py          23      0   100%
+src/opensoftwarefactory/store.py         143      6    96%
+----------------------------------------------------------
+TOTAL                                   2016    204    90%
+```
+
+## End-to-end demo — v0.2 features
+
+`examples/run_demo_v2.py` runs four v0.2 features against a sample
+repo with scripted providers/harnesses (offline, no keys). Real
+output, temp paths trimmed:
+
+```
+=== 1. PARALLEL WAVE: two items, 0.8s builds ===
+waves: [['para-001', 'para-002']]
+  build para-001-run1: start=0.23s end=1.03s
+  build para-002-run2: start=0.23s end=1.03s
+  total wall time: 1.53s (sequential builds alone would be 1.60s)
+  builds overlapped in time: True
+  verdicts: [('para-001', 'failed'), ('para-002', 'failed')]
+    (acceptance fails here — the harness only slept; timing is the point)
+
+=== 2. ESCALATION: weak model fails, stronger model finishes ===
+verdict: kept (attempts 3)
+  event build/done: {'attempt': 1, 'success': False, ..., 'summary': 'too hard for me'}
+  event build/done: {'attempt': 2, 'success': False, ..., 'summary': 'too hard for me'}
+  event build/escalated: {'after_failures': 2, 'from_model': 'weak-1',
+    'from_family': 'scripted-weak', 'to_model': 'strong-1',
+    'to_family': 'scripted-strong'}
+  event build/done: {'attempt': 3, 'success': True,
+    'changed_files': ['stringtools.py', 'tests/test_stringtools.py'],
+    'summary': 'fixed slugify'}
+  model usage recorded: 4 call(s), 1532 in / 157 out tokens,
+    cost: unknown (no prices configured)
+
+=== 3. INTAKE (fixture repo): signals -> draft work items ===
+  draft size-huge-py: size-huge-py.md — huge.py: 1200 lines > budget 1000
+  draft ci-failing-check: ci-failing-check.md — evidence: boom
+  (drafts are spec skeletons: `osf add` refuses them until a human
+   completes the TODO fields — the spec gate still applies)
+
+=== 4. POST-KEEP VERIFICATION: regression files a follow-up ===
+verdict: kept
+  event postkeep/verify: {'measure': 'external signal',
+    'baseline': 3.0, 'value': 1.0, 'outcome': 'regressed'}
+  event postkeep/followup-filed: {'id': 'followup-pk-001-1',
+    'path': '.../postkeep-proj/specs/followup-pk-001-1.md'}
+  follow-up registered: followup-pk-001-1 status=draft-followup
+    (draft — never auto-run)
+```
+
+Reading demo 1: both builds ran 0.23s → 1.03s — the same window.
+The suite also proves the negative: two items with overlapping
+touch-areas are split into separate waves and their builds never
+overlap in time. Demo 2: the escalation swap is a recorded event,
+and usage accounting captured all 4 model calls (2 failed weak
+attempts, the strong model's write/done turns, and the critic) with
+an honestly-unknown cost. Demo 4: the measure held through the
+pipeline (3 → 3) and dropped to 1 at post-keep verification, so the
+factory filed the follow-up itself.
+
+## Test suite — v0.1.0 (for reference)
 
 ```
 $ python -m pytest -q
@@ -47,8 +133,56 @@ What the suite covers:
   config exit with code 2, `run` with no items exits 1, `models` /
   `harnesses` output, and a full CLI end-to-end kept run including
   `report` and `resume`.
+- **Providers (v0.2)** — Gemini and Azure OpenAI adapters against
+  mock transports (request shape, auth headers, usage parsing);
+  usage parsed for OpenAI-compatible and Anthropic when present,
+  `None` when absent; scripted providers report deterministic
+  synthetic usage; Mistral/Cohere kinds route to the compatible
+  adapter.
+- **Harnesses (v0.2)** — gemini-cli / copilot-cli / openhands run
+  against fake CLI binaries on PATH (file writes detected) and raise
+  `HarnessUnavailable` when PATH has no such binary; CLI harness
+  timeout kills a sleeping fake agent.
+- **Config validation** — unknown keys, missing stages, unknown
+  providers/harnesses, azure without `base_url`, family collisions
+  (build/critic and escalate/critic, including provider-default
+  families), bad limits/timeouts/prices — each produces a precise
+  problem; `osf validate` exits 0/2; `osf run` refuses an invalid
+  config before creating any state.
+- **Intake** — github drafts from a fake `gh` runner (existing files
+  skipped, missing `gh` → `IntakeUnavailable`, bad JSON → error);
+  ci drafts only on failure, with output as evidence; size drafts
+  sorted by line count with `.git`/`.venv` skipped; a github draft
+  fails `parse_spec` — drafts cannot run unedited.
+- **Ratchet** — counts (dotfiles excluded), first-set, lowering,
+  raising refused with `RatchetError`, gate failing over baseline,
+  and the factory refusing to run over budget.
+- **Design stage** — required design writes `design.md`, ships on
+  the kept branch, and is included in the critic's prompt; a design
+  provider failure fails the run with the reason recorded.
+- **Escalation** — weak scripted model fails twice, the escalation
+  model finishes, verdict kept, swap event recorded; skipped (and
+  logged) for a non-model harness; an escalation model sharing the
+  critic's family is refused at startup.
+- **Post-keep verification** — held signal files nothing; a regressed
+  signal files a follow-up draft (status `draft-followup`, no spec
+  path, so it cannot auto-run).
+- **Usage & cost** — per-stage usage rows in the DB; totals priced
+  when a price table exists, `None` (unknown) otherwise; the report
+  renders the usage table.
+- **Timeouts** — a sleeping acceptance check is killed at the
+  configured timeout and recorded as a failure with "timed out" in
+  the reason; `run_command` timeout behavior pinned directly.
+- **Parallel waves** — two non-conflicting 0.6s builds overlap in
+  time (interval proof, not just wall clock); two conflicting builds
+  never overlap; one run row per item after a parallel wave.
+- **Store hardening** — WAL mode on, schema version 2 stamped and
+  preserved across reopen; 8 threads × 25 writes on one store and
+  2 processes × 25 writes on one file both land completely with
+  integrity intact; a subprocess killed mid-run is found by
+  `interrupted_runs` and resumed cleanly.
 
-## End-to-end demo
+## End-to-end demo (v0.1 pipeline)
 
 `examples/run_demo.py` builds a small sample git repo — a `basics`
 module with 3 passing tests and a **buggy** `slugify` (does not
@@ -118,3 +252,9 @@ critic findings, and any rule the run proposes for `rules/`.
   says so honestly; `codex` is installed and detected. The CLI
   adapters are covered by tests using a deliberately missing CLI and
   a fake shell agent.
+- Live Gemini / Azure OpenAI calls, and the gemini-cli /
+  copilot-cli / openhands harnesses executing for real. The v0.2
+  adapters are verified against mock transports (providers) and
+  fake CLI binaries on PATH (harnesses) — the same standard as the
+  v0.1 adapters, and for the same reason: no keys and not all CLIs
+  exist in this environment.

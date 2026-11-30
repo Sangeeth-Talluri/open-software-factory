@@ -3,20 +3,26 @@
 ## Architecture
 
 ```
-            factory.yaml
+            factory.yaml  (schema-validated on load)
                  │
    ┌─────────────┴──────────────┐
    │           Factory          │  host: owns policy, checks, verdicts
    │  intake → workspace →      │
-   │  build → checks → revert   │
-   │  test → measure → critic   │
+   │  design → build → checks → │
+   │  revert test → measure →   │
+   │  critic → verdict →        │
+   │  post-keep verification    │
    └──┬───────┬───────┬─────┬───┘
       │       │       │     │
-  Harness  Models   Checks  Store (SQLite)
-  (agent)  (per     (argv,  items · runs ·
-            stage)  counted) events · checks
+  Harness  Models   Checks  Store (SQLite, WAL)
+  (agent)  (per     (argv,  items · runs · events ·
+            stage)  counted) checks · usage
       │
   rules/*.md loaded into every run's context
+
+  intake.py raises draft items from signals (GitHub issues, a
+  failing check, over-budget files) — deterministic rules only.
+  ratchet.py gates runs on the check-exception baseline.
 ```
 
 Modules (`src/opensoftwarefactory/`):
@@ -24,14 +30,17 @@ Modules (`src/opensoftwarefactory/`):
 | Module | Responsibility |
 |---|---|
 | `items.py` | WorkItem + spec parsing/validation; touch-area overlap |
-| `models.py` | ModelProvider interface; OpenAI-compatible, Anthropic, Scripted adapters; family tags |
-| `harnesses.py` | Harness interface; builtin loop, Claude Code, Codex, Aider, shell, scripted adapters |
-| `checks.py` | Check runner: argv-only execution, checked-counts, canaries |
-| `factory.py` | The pipeline, scheduler waves, revert test, verdicts |
-| `store.py` | SQLite state: items, runs, events, check results |
+| `models.py` | ModelProvider interface; OpenAI-compatible, Anthropic, Gemini, Azure OpenAI, Scripted adapters; family tags; token usage |
+| `harnesses.py` | Harness interface; builtin loop, Claude Code, Codex, Aider, Gemini CLI, Copilot CLI, OpenHands, shell, scripted adapters |
+| `checks.py` | Check runner: argv-only execution, checked-counts, canaries, timeouts |
+| `factory.py` | The pipeline (design, escalation, post-keep), parallel wave execution, revert test, verdicts |
+| `store.py` | SQLite state (WAL): items, runs, events, check results, usage; schema versioning |
+| `intake.py` | Deterministic signal → draft work item rules (github / ci / size) |
+| `ratchet.py` | Check-exception ratchet: one file per exception, baseline only goes down |
+| `errors.py` | The error taxonomy: one OSFError hierarchy, stable kinds + exit codes |
 | `rules.py` | Load `rules/*.md` into run context |
-| `report.py` | Per-run markdown report, rendered from the DB |
-| `config.py` | `factory.yaml` loading |
+| `report.py` | Per-run markdown report (stages, checks, usage & cost), rendered from the DB |
+| `config.py` | `factory.yaml` loading + schema validation |
 | `cli.py` | `osf` commands |
 
 ## The boundary: agents propose, the host decides
@@ -43,8 +52,8 @@ without authority; a trusted host owns policy and execution. Here:
   prompt. They cannot see the state DB, the verdict logic, or any
   credentials beyond their own CLI's environment.
 - The factory runs the acceptance check itself — never the agent's
-  word for it — and runs the revert test, the measure, and the critic
-  as separate host-side stages.
+  word for it — and runs the design, revert test, measure, critic,
+  and post-keep stages as separate host-side steps.
 - The built-in loop harness makes the boundary literal: the model
   replies with JSON actions; the host executes or refuses them
   (workspace-escape and human-only commands are refused).
@@ -57,10 +66,16 @@ without authority; a trusted host owns policy and execution. Here:
 | 2. Narrow agents, clear boundaries | One item = one spec = one git worktree (or copy). Host/agent split above. Per-stage model choice in `factory.yaml`. |
 | 3. Checks prove they checked something | `checks.run_check`: exit code from the command itself (argv, no shell, no pipes); checked-count parsed from output and required ≥ `min_checked` (default 1); optional canary command that must fail. Plus the revert test in `factory._revert_test`. |
 | 4. Learnings live in the repo | `rules.load_rules` injects `rules/*.md` into build and critic prompts; runs propose new rules in their reports (`HarnessResult.proposed_rule`). |
-| 5. Shape work for parallel execution | Items declare touch-areas; `Factory.plan_waves` groups items so overlapping areas never share a wave. |
-| 6. Loops have targets and limits | Per-item acceptance check + keep/revert verdict rule + must-not-worsen `Measure` (baseline vs after, direction-aware); `max_attempts`; same-failure circuit breaker keyed on a signature that includes an output digest (so different failures sharing an exit code don't merge); `human_only` list enforced at intake, in the builtin loop, and on harness-reported requests. |
-| (Factory section) State in one database | `store.Store`: SQLite with items/runs/events/check_results; `osf status`, `osf report`, `osf resume` all read it. |
-| (Factory section) Cross-family critic | Critic is a separate provider config; `Factory.__init__` raises if `build.family == critic.family` unless `allow_same_family`. Findings parse from JSON into blocking/advisory; blocking → rejected. |
+| 5. Shape work for parallel execution | Items declare touch-areas; `Factory.plan_waves` groups items so overlapping areas never share a wave, and `Factory.run_items` executes a wave's items concurrently (bounded pool, per-item worktree + store connection via `Factory.clone`). |
+| 6. Loops have targets and limits | Per-item acceptance check + keep/revert verdict rule + must-not-worsen `Measure` (baseline vs after, direction-aware); `max_attempts`; same-failure circuit breaker keyed on a signature that includes an output digest (so different failures sharing an exit code don't merge); `human_only` list enforced at intake, in the builtin loop, and on harness-reported requests. Per-stage timeouts (check/harness/model) kill and record hung work. |
+| (Factory section) Signals in, work items out | `intake.py`: deterministic rules only — labelled GitHub issues, a failing configured check, files over a line budget become *draft* specs. No model decides what becomes a work item; drafts fail the spec gate until a human completes them. |
+| (Factory section) State in one database | `store.Store`: SQLite in WAL mode with a schema-version marker; items/runs/events/check_results/usage; `osf status`, `osf report`, `osf resume` all read it. Concurrent writers (parallel waves, separate processes) are covered by tests. |
+| (Factory section) Cross-family critic | Critic is a separate provider config; `Factory.__init__` raises if `build.family == critic.family` unless `allow_same_family` — and likewise for the escalation model, so the rule still holds after an escalation swap. Findings parse from JSON into blocking/advisory; blocking → rejected. The critic also reviews the design artifact when the design stage ran. |
+| (Factory section) A stage that designs first | Optional `design` stage (`design.required`): the design provider writes `design.md` (approach / files touched / risks) into the workspace before building; it ships with a kept change. |
+| (Factory section) Follow the merge | Post-keep verification: after a keep, the measure re-runs (optional `post_keep.delay_seconds`); improved/held/regressed is recorded, and a regression files a follow-up draft work item (registered with no spec path, so it can never auto-run). |
+| (Cleanup section) The ratchet | `ratchet.py` + `osf ratchet`: check exceptions as one file per entry; the recorded baseline can only be lowered — raising it raises `RatchetError`. `osf run` refuses to start over baseline. |
+| (Implicit) Know what a run cost | Providers surface token usage (`Completion.usage`); `_UsageRecorder` wrappers persist per-stage usage + priced cost (from the `prices:` table) to the store; reports show usage and cost-or-unknown. |
+| (Implicit) Escalate when stuck | `escalation.after_failures` + `models.escalate`: consecutive failed attempts swap the builtin loop's provider to the escalation model; the swap is a recorded run event. CLI harnesses (own model) log `escalation-skipped` honestly. |
 
 ## Design decisions worth knowing
 
@@ -84,7 +99,7 @@ without authority; a trusted host owns policy and execution. Here:
   branch for any other verdict. Merging stays a human decision —
   consistent with the human-only boundary.
 - **Families are configuration, not detection.** A provider's family
-  is a string you set (`openai`, `anthropic`, `meta`, `local`, …).
+  is a string you set (`openai`, `anthropic`, `google`, `local`, …).
   The factory trusts it for the builder≠critic rule. This is honest
   and simple; it cannot stop someone deliberately mislabeling a
   model, and the docs don't pretend otherwise.
@@ -92,20 +107,32 @@ without authority; a trusted host owns policy and execution. Here:
   run / done / fail) instead of each provider's native tool-calling
   format. That is what makes "any model" true without per-provider
   tool plumbing — at the cost of raw power versus a native agent CLI.
+- **Parallel clones share providers, not state.** Each item in a
+  wave gets a cloned Factory with its own SQLite connection and
+  usage recorders; base providers and (stateless-per-run) harnesses
+  are shared, except the builtin loop, which is re-created per clone
+  so an escalation swap can't leak across items.
+- **Cost is computed only from configured prices.** A model with no
+  `prices:` entry — or a null per-token price — contributes tokens
+  but no dollars, and any total containing it is reported as
+  "unknown". The factory never estimates a price it wasn't given.
+- **Config validation is structural, not semantic.** `osf validate`
+  catches unknown keys, bad types, missing stage models, unknown
+  providers/harnesses, and family collisions. It cannot catch a
+  wrong-but-well-formed choice (a weak critic model, a meaningless
+  acceptance command) — that remains the operator's judgment.
 
 ## Not built yet
 
-- Parallel execution inside a wave (waves are computed and enforced;
-  execution is sequential in v0.1).
 - Multi-pass critics (call-graph walk, operational review,
   behavior-diff against the replaced code — Cowork runs several).
-- Pull-request opening/closing and post-merge signal follow-up
-  (Cowork's factory turns a regressed production signal back into a
-  work item; here, that loop is manual).
-- Cost/token accounting per run (providers return raw responses; the
-  factory does not yet total them).
+- Pull-request opening/closing and production-signal follow-up after
+  merge (post-keep verification re-runs the measure locally; watching
+  a deployed signal is not built).
 - A web dashboard. The state DB is the interface; `osf status` and
   the markdown reports are the views.
 - Check canaries are supported by the API and used in tests; the
   spec format does not yet expose a canary field per item (acceptance
-  checks are single commands in v0.1).
+  checks are single commands).
+- Escalation for CLI harnesses (they own their model choice; the
+  factory records the skip instead of swapping anything).
