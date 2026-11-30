@@ -28,6 +28,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -38,10 +39,13 @@ from pathlib import Path
 
 from .checks import CheckSpec, run_check
 from .config import ConfigError, FactoryConfig
-from .errors import RatchetError
-from .harnesses import Harness, HarnessTask, harness_from_config
+from .errors import FixtureError, PRError, RatchetError, SpecError
+from .fixtures import check_fixture
+from .harnesses import Harness, HarnessTask, ScriptedHarness, harness_from_config
 from .items import WorkItem, items_conflict
-from .models import Message, ModelError, ModelProvider, provider_from_config
+from .models import Message, ModelError, ModelProvider, ScriptedProvider, provider_from_config
+from .notify import notify_event
+from .pr import open_pr
 from .ratchet import Ratchet
 from .rules import load_rules
 from .store import Store
@@ -117,10 +121,28 @@ class Factory:
                  design_provider: ModelProvider | None = None,
                  escalation_provider: ModelProvider | None = None,
                  harness: Harness | None = None,
-                 store: Store | None = None):
+                 store: Store | None = None,
+                 dry_run: bool = False):
         self.config = config
         self._usage_lock = threading.Lock()
         self._active_run_id: int | None = None
+        # v0.4 state
+        self.dry_run = dry_run
+        self._budget_breach: str | None = None
+        self._run_budget: dict | None = None
+        self._pr_runner = None
+        if dry_run:
+            # Dry-run mode: the whole pipeline walks with scripted
+            # stand-ins (families differ by construction, so the
+            # cross-family invariant holds) and no real model or
+            # harness is ever constructed — no keys needed, nothing
+            # real is called.
+            build_provider = build_provider or ScriptedProvider(
+                [], family="scripted-build")
+            critic_provider = critic_provider or ScriptedProvider(
+                ['{"findings": []}'], family="scripted-critic")
+            design_provider = design_provider or build_provider
+            harness = harness or ScriptedHarness({})
 
         build_base = build_provider or provider_from_config(config.stage_model_cfg("build"))
         critic_base = critic_provider or provider_from_config(config.stage_model_cfg("critic"))
@@ -139,7 +161,7 @@ class Factory:
         else:
             design_base = build_base
         escalate_base = escalation_provider
-        if escalate_base is None and config.escalate_model_cfg():
+        if escalate_base is None and config.escalate_model_cfg() and not dry_run:
             escalate_base = provider_from_config(config.escalate_model_cfg())
         if (escalate_base is not None and not config.allow_same_family
                 and escalate_base.family == critic_base.family):
@@ -210,6 +232,44 @@ class Factory:
             self.store.record_usage(run_id, stage, completion.model,
                                     completion.family, usage.input_tokens,
                                     usage.output_tokens, cost)
+        self._check_budget(run_id)
+
+    def _check_budget(self, run_id: int):
+        """Budgets (v0.4): after each recorded model call, compare
+        the run's totals against its ceilings. A breach is latched
+        on the factory; the pipeline stops the run at the next
+        stage boundary with the reason recorded. The cost ceiling
+        applies only when the run's cost is fully priced — unknown
+        cost never trips (and never satisfies) a cost budget."""
+        budget = self._run_budget
+        if not budget or self._budget_breach is not None:
+            return
+        try:
+            totals = self.store.usage_totals(run_id)
+        except Exception:
+            return  # budget bookkeeping must never break a model call
+        tokens = int(totals.get("input_tokens") or 0) + int(totals.get("output_tokens") or 0)
+        max_tokens = budget.get("max_tokens")
+        if max_tokens and tokens > max_tokens:
+            self._budget_breach = (
+                f"budget exceeded: {tokens} tokens used > ceiling of "
+                f"{max_tokens} tokens for this run")
+            return
+        max_cost = budget.get("max_cost_usd")
+        cost = totals.get("cost_usd")
+        if max_cost and cost is not None and cost > max_cost:
+            self._budget_breach = (
+                f"budget exceeded: cost ${cost:.4f} > ceiling of "
+                f"${max_cost:.2f} for this run")
+
+    def _budget_outcome(self, run_id: int, item: WorkItem, attempts: int,
+                        log: "_RunLog", workspace: Path) -> RunOutcome | None:
+        """A RunOutcome when the run's budget has been exceeded."""
+        if self._budget_breach is None:
+            return None
+        log.event("budget", "exceeded", {"detail": self._budget_breach})
+        return self._finish(run_id, item, "stopped", attempts, log,
+                            self._budget_breach, workspace=workspace)
 
     def clone(self) -> "Factory":
         """A sibling factory for parallel execution: same config and
@@ -239,22 +299,48 @@ class Factory:
         new.tracker = new._make_tracker()
         new._memory_brief = ""
         new._memory_ids = []
+        new.dry_run = self.dry_run
+        new._budget_breach = None
+        new._run_budget = None
+        new._pr_runner = self._pr_runner
         return new
 
     # ------------------------------------------------------------------
     # Scheduling
     # ------------------------------------------------------------------
     def plan_waves(self, items: list[WorkItem]) -> list[list[WorkItem]]:
-        """Group items into conflict-free waves. Two items whose
-        declared areas overlap never land in the same wave."""
+        """Group items into waves. Two items whose declared areas
+        overlap never land in the same wave, and (v0.4) an item
+        never lands in the same or an earlier wave than an item it
+        `depends_on`. A dependency cycle — or dependencies that can
+        never be satisfied inside the batch — raises SpecError
+        naming the stuck items."""
+        ids = {it.id for it in items}
+        placed: dict[str, int] = {}
         waves: list[list[WorkItem]] = []
-        for item in items:
-            for wave in waves:
-                if not any(items_conflict(item, other) for other in wave):
-                    wave.append(item)
-                    break
-            else:
-                waves.append([item])
+        remaining = list(items)
+        while remaining:
+            progressed = False
+            for item in list(remaining):
+                deps = [d for d in item.depends_on if d in ids]
+                if not all(d in placed for d in deps):
+                    continue
+                idx = max((placed[d] for d in deps), default=-1) + 1
+                while True:
+                    if idx == len(waves):
+                        waves.append([])
+                    if not any(items_conflict(item, other) for other in waves[idx]):
+                        waves[idx].append(item)
+                        placed[item.id] = idx
+                        break
+                    idx += 1
+                remaining.remove(item)
+                progressed = True
+            if not progressed:
+                stuck = ", ".join(sorted(it.id for it in remaining))
+                raise SpecError(
+                    f"dependency cycle or unsatisfiable dependencies "
+                    f"among: {stuck}")
         return waves
 
     def check_ratchet(self) -> None:
@@ -285,20 +371,75 @@ class Factory:
         approved = approved_ids or set()
         workers = max_workers or self.config.max_workers
         outcomes: list[RunOutcome] = []
+        outcomes_by_id: dict[str, RunOutcome] = {}
+        batch_ids = {it.id for it in items}
         for wave in self.plan_waves(items):
-            if len(wave) == 1 or workers <= 1:
-                outcomes.extend(
-                    self.run_item(it, human_approved=it.id in approved)
-                    for it in wave)
-                continue
-            results: dict[int, RunOutcome] = {}
-            with ThreadPoolExecutor(max_workers=min(workers, len(wave))) as ex:
-                futs = {ex.submit(self._run_item_isolated, it, it.id in approved): i
-                        for i, it in enumerate(wave)}
-                for fut in as_completed(futs):
-                    results[futs[fut]] = fut.result()
-            outcomes.extend(results[i] for i in range(len(wave)))
+            wave_outcomes: dict[str, RunOutcome] = {}
+            runnable: list[WorkItem] = []
+            for it in wave:
+                blocker = self._dependency_blocker(it, batch_ids, outcomes_by_id)
+                if blocker is None:
+                    runnable.append(it)
+                else:
+                    wave_outcomes[it.id] = self._skip_dependency(it, *blocker)
+            if len(runnable) == 1 or workers <= 1:
+                for it in runnable:
+                    wave_outcomes[it.id] = self.run_item(
+                        it, human_approved=it.id in approved)
+            elif runnable:
+                results: dict[int, RunOutcome] = {}
+                with ThreadPoolExecutor(max_workers=min(workers, len(runnable))) as ex:
+                    futs = {ex.submit(self._run_item_isolated, it, it.id in approved): i
+                            for i, it in enumerate(runnable)}
+                    for fut in as_completed(futs):
+                        results[futs[fut]] = fut.result()
+                for i, it in enumerate(runnable):
+                    wave_outcomes[it.id] = results[i]
+            for it in wave:
+                outcomes.append(wave_outcomes[it.id])
+                outcomes_by_id[it.id] = wave_outcomes[it.id]
         return outcomes
+
+    def _dependency_blocker(self, item: WorkItem, batch_ids: set[str],
+                            outcomes_by_id: dict[str, RunOutcome],
+                            ) -> tuple[str, str] | None:
+        """(dependency id, its verdict/status) when `item` may not
+        start because a dependency is not kept; None when it may.
+        In-batch dependencies are judged by their run verdict;
+        dependencies outside the batch must already be kept in the
+        state DB."""
+        for dep in item.depends_on:
+            if dep in outcomes_by_id:
+                verdict = outcomes_by_id[dep].verdict
+                if verdict != "kept":
+                    return dep, verdict
+            elif dep in batch_ids:
+                return dep, "not-run-yet"
+            else:
+                row = self.store.get_item(dep)
+                status = row["status"] if row else "unknown"
+                if status != "kept":
+                    return dep, status
+        return None
+
+    def _skip_dependency(self, item: WorkItem, dep_id: str,
+                         dep_verdict: str) -> RunOutcome:
+        """Record an item as failed-not-run because a dependency was
+        not kept. The skip is a recorded fact (a run with a verdict),
+        never a silent omission."""
+        self.store.upsert_item(item.id, item.title, item.source_path, item.areas)
+        run_id = self.store.start_run(item.id, self.harness.name,
+                                      self.build_provider.family,
+                                      self.critic_provider.family,
+                                      dry_run=1 if self.dry_run else 0)
+        log = _RunLog(self.store, run_id, self.tracker)
+        log.event("intake", "received", {"title": item.title, "areas": item.areas})
+        log.event("intake", "dependency-not-kept",
+                  {"dependency": dep_id, "dependency_verdict": dep_verdict})
+        return self._finish(
+            run_id, item, "failed", 0, log,
+            f"dependency '{dep_id}' was not kept (verdict: {dep_verdict}) "
+            "— item not run")
 
     def _run_item_isolated(self, item: WorkItem, human_approved: bool = False) -> RunOutcome:
         clone = self.clone()
@@ -310,7 +451,8 @@ class Factory:
                 clone.store.upsert_item(item.id, item.title, item.source_path, item.areas)
                 rid = clone.store.start_run(item.id, clone.harness.name,
                                             clone.build_provider.family,
-                                            clone.critic_provider.family)
+                                            clone.critic_provider.family,
+                                            dry_run=1 if clone.dry_run else 0)
                 clone.tracker.emit(rid, "intake", "received",
                                    {"title": item.title, "areas": item.areas})
                 clone.store.set_item_status(item.id, "failed")
@@ -327,9 +469,28 @@ class Factory:
         cfg = self.config
         self.store.upsert_item(item.id, item.title, item.source_path, item.areas)
         run_id = self.store.start_run(item.id, self.harness.name,
-                                      self.build_provider.family, self.critic_provider.family)
+                                      self.build_provider.family, self.critic_provider.family,
+                                      dry_run=1 if self.dry_run else 0)
         log = _RunLog(self.store, run_id, self.tracker)
         log.event("intake", "received", {"title": item.title, "areas": item.areas})
+        if self.dry_run:
+            log.event("intake", "dry-run",
+                      {"note": "scripted harness/providers; no side effects "
+                               "beyond this state DB"})
+
+        # Budgets (v0.4): this run's ceilings — the item's own
+        # override wins over the config's per-run ceiling.
+        self._budget_breach = None
+        self._run_budget = {
+            "max_tokens": item.budget_tokens or cfg.budget_max_tokens,
+            "max_cost_usd": (item.budget_cost_usd if item.budget_cost_usd is not None
+                             else cfg.budget_max_cost_usd),
+        }
+        if self._run_budget["max_tokens"] or self._run_budget["max_cost_usd"]:
+            log.event("budget", "armed",
+                      {**self._run_budget,
+                       "note": "cost ceiling applies only when every model "
+                               "call in the run is priced"})
 
         # Heartbeat: while this run works, beat regularly so `osf
         # track` and the board can tell a live run from a dead one.
@@ -415,6 +576,9 @@ class Factory:
                 return self._finish(run_id, item, "failed", 0, log,
                                     f"design stage failed: {exc}",
                                     workspace=workspace)
+            breach = self._budget_outcome(run_id, item, 0, log, workspace)
+            if breach is not None:
+                return breach
 
         # Baseline for the must-not-get-worse measure.
         baseline = None
@@ -447,6 +611,10 @@ class Factory:
             log.event("build", "done", {"attempt": attempt, "success": result.success,
                                         "changed_files": result.changed_files,
                                         "summary": result.summary})
+            breach = self._budget_outcome(run_id, item, attempts, log, workspace)
+            if breach is not None:
+                final = breach
+                break
             if result.proposed_rule:
                 log.event("rules", "proposed", {"rule": result.proposed_rule})
             if result.human_actions_requested:
@@ -477,9 +645,13 @@ class Factory:
                 escalated = self._maybe_escalate(log, consecutive_failures, escalated)
                 continue
 
-            # Acceptance checks — the factory runs them itself.
-            check = run_check(CheckSpec.from_string("acceptance", item.acceptance,
-                                                    timeout=cfg.timeout_check), workspace)
+            # Acceptance checks — the factory runs them itself. A
+            # spec may declare a canary: a command that must FAIL,
+            # proving the check machinery can fail (v0.4).
+            check = run_check(CheckSpec.from_string(
+                "acceptance", item.acceptance, timeout=cfg.timeout_check,
+                canary_command=shlex.split(item.canary) if item.canary else None),
+                workspace)
             self.store.record_check(run_id, check.name, check.exit_code,
                                     check.checked_count, check.passed, check.reason)
             log.event("checks", "acceptance",
@@ -500,6 +672,32 @@ class Factory:
                 escalated = self._maybe_escalate(log, consecutive_failures, escalated)
                 continue
             consecutive_failures = 0
+
+            # Behavior-fixture gate (v0.4): when the spec declares a
+            # fixture, the changed code must replay the recorded
+            # behavior of the code it replaces. A divergence is a
+            # failed attempt, like a failed acceptance check.
+            if item.fixture:
+                fx_passed, fx_reason, fx_output = self._run_fixture_gate(
+                    item, run_id, workspace, log)
+                if not fx_passed:
+                    feedback = (f"Behavior fixture check failed: {fx_reason}\n"
+                                f"Output tail:\n{fx_output[-1500:]}")
+                    import hashlib as _hl
+                    sig = (f"fixture:{fx_reason[:60]}:"
+                           f"{_hl.sha1(fx_output[-500:].encode()).hexdigest()[:8]}")
+                    same_failures, _ = self._bump(sig, last_signature, same_failures)
+                    last_signature = sig
+                    if same_failures >= same_failure_limit:
+                        final = self._finish(run_id, item, "stopped", attempts, log,
+                                             f"circuit breaker: fixture check failed "
+                                             f"{same_failures} times in a row ({fx_reason})",
+                                             workspace=workspace)
+                        break
+                    consecutive_failures += 1
+                    escalated = self._maybe_escalate(log, consecutive_failures, escalated)
+                    continue
+                consecutive_failures = 0
 
             # Revert test: put the fix back out, keep the tests. If the
             # acceptance check still passes, the tests prove nothing.
@@ -532,13 +730,23 @@ class Factory:
                                      + "; ".join(f.message for f in blocking),
                                      workspace=workspace)
                 break
+            breach = self._budget_outcome(run_id, item, attempts, log, workspace)
+            if breach is not None:
+                final = breach
+                break
 
             # Keep: commit on a branch in the target repo (git mode).
             kept_branch = self._keep(item, run_id, workspace, branch, log)
             # Post-keep verification: re-measure the signal on the
             # kept change. A regression becomes a new work item.
-            if cfg.post_keep_enabled and item.measure and baseline is not None:
+            if cfg.post_keep_enabled and item.measure and baseline is not None \
+                    and not self.dry_run:
                 self._post_keep_verify(item, run_id, workspace, log, baseline)
+            # PR stage (v0.4): optionally open a pull request for the
+            # kept branch. The factory never merges; a PR failure
+            # never changes the verdict.
+            if cfg.pr_enabled and kept_branch and not self.dry_run:
+                self._open_pr(item, run_id, kept_branch, log)
             final = self._finish(run_id, item, "kept", attempts, log,
                                  "all gates passed", workspace=workspace, branch=kept_branch)
             break
@@ -691,7 +899,7 @@ TODO (human): review this auto-filed draft before running it.
         if ws.exists():
             shutil.rmtree(ws)
         branch = f"osf/{item.id}-{run_id}"
-        if is_git_repo(cfg.repo):
+        if is_git_repo(cfg.repo) and not self.dry_run:
             code, out = _git(cfg.repo, "worktree", "add", "-b", branch, str(ws), "HEAD")
             if code == 0:
                 log.event("workspace", "worktree", {"path": str(ws), "branch": branch})
@@ -878,6 +1086,74 @@ TODO (human): review this auto-filed draft before running it.
         return None
 
     # ------------------------------------------------------------------
+    # v0.4 stages: fixture gate, PR, notifications
+    # ------------------------------------------------------------------
+    def _run_fixture_gate(self, item: WorkItem, run_id: int, workspace: Path,
+                          log: "_RunLog") -> tuple[bool, str, str]:
+        """Replay the item's behavior fixture against the changed
+        code. Records a check row and a tracking event either way;
+        a missing/unreadable fixture is a failed gate, not a crash.
+        Returns (passed, reason, output)."""
+        try:
+            fx = check_fixture(workspace / item.fixture, cwd=workspace)
+            passed, reason, output = fx.passed, fx.reason, fx.output
+            checked = fx.checked_count
+        except FixtureError as exc:
+            passed, reason, output, checked = False, str(exc), "", 0
+        self.store.record_check(run_id, "fixture", 0 if passed else 1,
+                                checked, passed, reason)
+        log.event("checks", "fixture",
+                  {"passed": passed, "checked_count": checked,
+                   "reason": reason, "file": item.fixture})
+        return passed, reason, output
+
+    def _open_pr(self, item: WorkItem, run_id: int, branch: str,
+                 log: "_RunLog"):
+        """Open a PR for a kept branch via `gh`. Never merges; any
+        failure is recorded as an event, never a verdict change."""
+        cfg = self.config
+        title = f"osf: {item.id} — {item.title}"
+        body = (
+            f"Opened by OpenSoftwareFactory run {run_id} "
+            f"(item `{item.id}`).\n\n"
+            f"The change passed the spec gate, honest checks, the "
+            f"revert test, and a cross-family critic review.\n\n"
+            f"Merging is a human decision — the factory never merges."
+        )
+        try:
+            url = open_pr(cfg.repo, branch, title, body,
+                          draft=cfg.pr_draft, base=cfg.pr_base,
+                          runner=self._pr_runner)
+            log.event("pr", "created",
+                      {"url": url, "branch": branch, "draft": cfg.pr_draft,
+                       "base": cfg.pr_base})
+        except PRError as exc:
+            log.event("pr", "failed", {"branch": branch, "error": str(exc)})
+        except Exception as exc:  # noqa: BLE001 — a PR must never break a run
+            log.event("pr", "failed",
+                      {"branch": branch,
+                       "error": f"{type(exc).__name__}: {exc}"})
+
+    def _notify(self, run_id: int, item: WorkItem, verdict: str,
+                detail: str, branch: str | None, log: "_RunLog"):
+        """Fire the configured notify hook(s). Notification outcomes
+        are recorded as run events; they never affect the verdict."""
+        cfg = self.config
+        if not cfg.notify_cfg:
+            return
+        payload = {"item_id": item.id, "item_title": item.title,
+                   "run_id": run_id, "verdict": verdict,
+                   "detail": detail, "branch": branch}
+        events = ["run-finished"]
+        if verdict == "needs-human":
+            events.append("needs-human")
+        for event in events:
+            result = notify_event(cfg.notify_cfg, event, payload)
+            if result.get("fired"):
+                log.event("notify", "sent" if result.get("ok") else "failed",
+                          {"event": event, "detail": result.get("detail", "")})
+
+    # ------------------------------------------------------------------
     # Finishing / reporting
     # ------------------------------------------------------------------
     def _finish(self, run_id: int, item: WorkItem, verdict: str, attempts: int,
@@ -889,6 +1165,8 @@ TODO (human): review this auto-filed draft before running it.
         report_path = write_report(self.config, self.store, run_id, item, verdict, detail)
         self.store.finish_run(run_id, verdict, report_path)
         self._record_memory(run_id, item, verdict, log)
+        if not self.dry_run:
+            self._notify(run_id, item, verdict, detail, branch, log)
         return RunOutcome(run_id=run_id, item_id=item.id, verdict=verdict,
                           attempts=attempts, report_path=report_path,
                           branch=branch, detail=detail)
@@ -899,7 +1177,7 @@ TODO (human): review this auto-filed draft before running it.
         next run can learn from, and a failure signature seen for the
         Nth time drafts a rule proposal. Memory-keeping must never
         change a verdict, so failures here are recorded, not raised."""
-        if not self.config.memory_enabled:
+        if not self.config.memory_enabled or self.dry_run:
             return
         try:
             from .memory import maybe_write_proposal, record_run_memory

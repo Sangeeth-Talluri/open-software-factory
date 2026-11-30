@@ -107,3 +107,23 @@ class RatchetError(OSFError, ValueError):
 
     exit_code = 1
     kind = "ratchet"
+
+
+class FixtureError(OSFError, ValueError):
+    """A behavior-fixture file is invalid, tampered with, or diverged."""
+
+    exit_code = 1
+    kind = "fixture"
+
+
+class PRError(OSFError, RuntimeError):
+    """Opening a pull request failed."""
+
+    exit_code = 3
+    kind = "pr"
+
+
+class PRUnavailable(PRError):
+    """`gh` is missing, so no PR can be opened."""
+
+    kind = "pr-unavailable"

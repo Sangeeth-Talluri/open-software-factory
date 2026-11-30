@@ -38,7 +38,7 @@ from pathlib import Path
 
 from .errors import StoreError
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -186,10 +186,19 @@ class Store:
             raise StoreError(f"could not initialise store at {self.path}: {exc}") from exc
 
     def _stamp_schema_version(self):
-        """Migrations so far only add tables, so migrating an older
-        database is create-if-missing (done by SCHEMA) plus moving
-        this stamp up. Fresh and migrated databases both end at
-        SCHEMA_VERSION; a stamp from the future is left alone."""
+        """Migrations so far only add tables and columns, so migrating
+        an older database is create-if-missing (done by SCHEMA) plus
+        moving this stamp up. Fresh and migrated databases both end
+        at SCHEMA_VERSION; a stamp from the future is left alone.
+        v4 adds the runs.dry_run column when missing."""
+        columns = {
+            row["name"]
+            for row in self.db.execute("PRAGMA table_info(runs)").fetchall()
+        }
+        if columns and "dry_run" not in columns:
+            self.db.execute(
+                "ALTER TABLE runs ADD COLUMN dry_run INTEGER NOT NULL DEFAULT 0"
+            )
         row = self.db.execute(
             "SELECT value FROM meta WHERE key='schema_version'").fetchone()
         if row is None:
@@ -240,10 +249,10 @@ class Store:
 
     # -- runs -------------------------------------------------------
     @_guarded
-    def start_run(self, item_id: str, harness: str, build_family: str, critic_family: str) -> int:
+    def start_run(self, item_id: str, harness: str, build_family: str, critic_family: str, dry_run: int = 0) -> int:
         cur = self.db.execute(
-            "INSERT INTO runs(item_id, started_at, harness, build_family, critic_family) VALUES (?,?,?,?,?)",
-            (item_id, time.time(), harness, build_family, critic_family),
+            "INSERT INTO runs(item_id, started_at, harness, build_family, critic_family, dry_run) VALUES (?,?,?,?,?,?)",
+            (item_id, time.time(), harness, build_family, critic_family, int(dry_run)),
         )
         self.db.commit()
         return int(cur.lastrowid)

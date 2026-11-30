@@ -91,6 +91,12 @@ class WorkItem:
     human_only: list[str] = field(default_factory=list)
     measure: Measure | None = None
     source_path: str | None = None
+    # v0.4 additions (all optional; defaults preserve v0.3 behaviour)
+    depends_on: list[str] = field(default_factory=list)
+    canary: str | None = None
+    budget_tokens: int | None = None
+    budget_cost_usd: float | None = None
+    fixture: str | None = None
 
     @property
     def what(self) -> str:
@@ -194,6 +200,39 @@ def parse_spec(text: str, source_path: str | None = None) -> WorkItem:
 
     test_paths = meta.get("test_paths") or []
     human_only = meta.get("human_only") or []
+
+    depends_on = meta.get("depends_on") or []
+    if not isinstance(depends_on, list):
+        raise SpecError("'depends_on' must be a list of work-item ids")
+    depends_on = [str(d).strip() for d in depends_on if str(d).strip()]
+    if item_id in depends_on:
+        raise SpecError(f"item '{item_id}' cannot depend on itself")
+
+    canary = meta.get("canary")
+    if canary is not None and not str(canary).strip():
+        raise SpecError("'canary' must be a non-empty command when set")
+
+    budget_tokens = meta.get("budget_tokens")
+    if budget_tokens is not None:
+        try:
+            budget_tokens = int(budget_tokens)
+        except (TypeError, ValueError):
+            raise SpecError("'budget_tokens' must be a positive integer") from None
+        if budget_tokens <= 0:
+            raise SpecError("'budget_tokens' must be a positive integer")
+    budget_cost = meta.get("budget_cost_usd")
+    if budget_cost is not None:
+        try:
+            budget_cost = float(budget_cost)
+        except (TypeError, ValueError):
+            raise SpecError("'budget_cost_usd' must be a positive number") from None
+        if budget_cost <= 0:
+            raise SpecError("'budget_cost_usd' must be a positive number")
+
+    fixture = meta.get("fixture")
+    if fixture is not None and not str(fixture).strip():
+        raise SpecError("'fixture' must be a non-empty fixture path when set")
+
     return WorkItem(
         id=item_id,
         title=title,
@@ -207,6 +246,11 @@ def parse_spec(text: str, source_path: str | None = None) -> WorkItem:
         human_only=[str(h) for h in human_only],
         measure=measure,
         source_path=source_path,
+        depends_on=depends_on,
+        canary=str(canary).strip() if canary else None,
+        budget_tokens=budget_tokens,
+        budget_cost_usd=budget_cost,
+        fixture=str(fixture).strip() if fixture else None,
     )
 
 

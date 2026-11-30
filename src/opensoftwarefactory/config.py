@@ -92,6 +92,7 @@ TOP_LEVEL_KEYS = {
     "models", "harness", "limits", "timeouts", "design", "escalation",
     "post_keep", "parallel", "prices", "intake", "ratchet",
     "human_only", "allow_same_family", "tracking", "memory",
+    "budgets", "pr", "notify",
 }
 
 PROVIDER_KINDS = {
@@ -148,7 +149,8 @@ def validate_config(raw) -> list[str]:
 
     for section in ("models", "harness", "limits", "timeouts", "design",
                     "escalation", "post_keep", "parallel", "prices",
-                    "intake", "ratchet", "tracking", "memory"):
+                    "intake", "ratchet", "tracking", "memory",
+                    "budgets", "pr", "notify"):
         if section in raw and not isinstance(raw[section], dict):
             problems.append(f"'{section}' must be a mapping")
 
@@ -264,6 +266,38 @@ def validate_config(raw) -> list[str]:
         for key in ("brief_max_chars", "proposal_threshold"):
             if key in memory and not _is_pos_int(memory[key]):
                 problems.append(f"memory.{key} must be a positive integer")
+
+    # -- v0.4 sections -------------------------------------------------
+    budgets = raw.get("budgets") or {}
+    if isinstance(budgets, dict):
+        if "max_tokens_per_run" in budgets and not _is_pos_int(budgets["max_tokens_per_run"]):
+            problems.append("budgets.max_tokens_per_run must be a positive integer")
+        if "max_cost_usd_per_run" in budgets and not _is_pos_number(budgets["max_cost_usd_per_run"]):
+            problems.append("budgets.max_cost_usd_per_run must be a positive number")
+    pr = raw.get("pr") or {}
+    if isinstance(pr, dict):
+        for key in ("enabled", "draft"):
+            if key in pr and not isinstance(pr[key], bool):
+                problems.append(f"pr.{key} must be true or false")
+        if "base" in pr and not isinstance(pr["base"], str):
+            problems.append("pr.base must be a branch name string")
+    notify = raw.get("notify") or {}
+    if isinstance(notify, dict):
+        if "command" in notify and not (
+                isinstance(notify["command"], list)
+                and notify["command"]
+                and all(isinstance(x, str) for x in notify["command"])):
+            problems.append("notify.command must be a non-empty list of strings")
+        if "webhook_url" in notify and not isinstance(notify["webhook_url"], str):
+            problems.append("notify.webhook_url must be a URL string")
+        if "events" in notify:
+            events = notify["events"]
+            known = {"run-finished", "needs-human"}
+            if (not isinstance(events, list)
+                    or not all(isinstance(e, str) for e in events)
+                    or not set(events) <= known):
+                problems.append(
+                    "notify.events must be a list drawn from: run-finished, needs-human")
     return problems
 
 
@@ -313,6 +347,13 @@ class FactoryConfig:
     memory_enabled: bool = True
     memory_brief_max_chars: int = 2000
     memory_proposal_threshold: int = 3
+    # v0.4
+    budget_max_tokens: int | None = None
+    budget_max_cost_usd: float | None = None
+    pr_enabled: bool = False
+    pr_draft: bool = True
+    pr_base: str = "main"
+    notify_cfg: dict = field(default_factory=dict)
 
     def stage_model_cfg(self, stage: str) -> dict:
         cfg = (self.models_cfg or {}).get(stage)
@@ -364,6 +405,9 @@ def load_config(path: str | Path) -> FactoryConfig:
     ratchet = raw.get("ratchet") or {}
     tracking = raw.get("tracking") or {}
     memory = raw.get("memory") or {}
+    budgets = raw.get("budgets") or {}
+    pr = raw.get("pr") or {}
+    notify = raw.get("notify") or {}
     rules_dir_raw = raw.get("rules_dir", "rules")
     escalate_after = esc.get("after_failures")
     if escalate_after is None and (raw.get("models") or {}).get("escalate"):
@@ -400,6 +444,14 @@ def load_config(path: str | Path) -> FactoryConfig:
         memory_enabled=bool(memory.get("enabled", True)),
         memory_brief_max_chars=int(memory.get("brief_max_chars", 2000)),
         memory_proposal_threshold=int(memory.get("proposal_threshold", 3)),
+        budget_max_tokens=int(budgets["max_tokens_per_run"])
+        if budgets.get("max_tokens_per_run") is not None else None,
+        budget_max_cost_usd=float(budgets["max_cost_usd_per_run"])
+        if budgets.get("max_cost_usd_per_run") is not None else None,
+        pr_enabled=bool(pr.get("enabled", False)),
+        pr_draft=bool(pr.get("draft", True)),
+        pr_base=str(pr.get("base", "main")),
+        notify_cfg=dict(notify),
     )
 
 
@@ -477,6 +529,20 @@ timeouts:                         # seconds; hung stages are killed, not waited 
 #   enabled: true
 #   brief_max_chars: 2000         # cap on the memory brief injected into a run
 #   proposal_threshold: 3         # same failure signature in N runs -> rule proposal
+
+# budgets:                        # per-run ceilings; exceeding one stops the run
+#   max_tokens_per_run: 200000    # input+output tokens across all stages
+#   max_cost_usd_per_run: 5.00    # enforced only when every model is priced
+
+# pr:                             # open a pull request after a keep verdict
+#   enabled: false                # needs `gh`; the factory NEVER merges
+#   draft: true
+#   base: main
+
+# notify:                         # fired on run-finished / needs-human
+#   command: [python, notify.py]  # receives the event JSON on stdin
+#   # webhook_url: https://example.invalid/hook
+#   events: [run-finished, needs-human]
 
 human_only: [deploy, change-config]
 allow_same_family: false
