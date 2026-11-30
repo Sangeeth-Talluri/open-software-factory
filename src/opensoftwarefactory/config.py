@@ -91,7 +91,7 @@ TOP_LEVEL_KEYS = {
     "repo", "workspace_root", "state_db", "reports_dir", "rules_dir",
     "models", "harness", "limits", "timeouts", "design", "escalation",
     "post_keep", "parallel", "prices", "intake", "ratchet",
-    "human_only", "allow_same_family",
+    "human_only", "allow_same_family", "tracking", "memory",
 }
 
 PROVIDER_KINDS = {
@@ -148,7 +148,7 @@ def validate_config(raw) -> list[str]:
 
     for section in ("models", "harness", "limits", "timeouts", "design",
                     "escalation", "post_keep", "parallel", "prices",
-                    "intake", "ratchet"):
+                    "intake", "ratchet", "tracking", "memory"):
         if section in raw and not isinstance(raw[section], dict):
             problems.append(f"'{section}' must be a mapping")
 
@@ -250,6 +250,20 @@ def validate_config(raw) -> list[str]:
             not isinstance(human_only, list)
             or not all(isinstance(x, str) for x in human_only)):
         problems.append("'human_only' must be a list of strings")
+
+    # -- v0.3 sections -------------------------------------------------
+    tracking = raw.get("tracking") or {}
+    if isinstance(tracking, dict):
+        for key in ("stale_after_seconds", "heartbeat_seconds"):
+            if key in tracking and not _is_pos_number(tracking[key]):
+                problems.append(f"tracking.{key} must be a positive number of seconds")
+    memory = raw.get("memory") or {}
+    if isinstance(memory, dict):
+        if "enabled" in memory and not isinstance(memory["enabled"], bool):
+            problems.append("memory.enabled must be true or false")
+        for key in ("brief_max_chars", "proposal_threshold"):
+            if key in memory and not _is_pos_int(memory[key]):
+                problems.append(f"memory.{key} must be a positive integer")
     return problems
 
 
@@ -293,6 +307,12 @@ class FactoryConfig:
     intake_cfg: dict = field(default_factory=dict)
     ratchet_exceptions_dir: Path | None = None
     ratchet_baseline_file: Path | None = None
+    # v0.3
+    stale_after_seconds: float = 120.0
+    heartbeat_seconds: float = 15.0
+    memory_enabled: bool = True
+    memory_brief_max_chars: int = 2000
+    memory_proposal_threshold: int = 3
 
     def stage_model_cfg(self, stage: str) -> dict:
         cfg = (self.models_cfg or {}).get(stage)
@@ -342,6 +362,8 @@ def load_config(path: str | Path) -> FactoryConfig:
     esc = raw.get("escalation") or {}
     post_keep = raw.get("post_keep") or {}
     ratchet = raw.get("ratchet") or {}
+    tracking = raw.get("tracking") or {}
+    memory = raw.get("memory") or {}
     rules_dir_raw = raw.get("rules_dir", "rules")
     escalate_after = esc.get("after_failures")
     if escalate_after is None and (raw.get("models") or {}).get("escalate"):
@@ -373,6 +395,11 @@ def load_config(path: str | Path) -> FactoryConfig:
         if ratchet.get("exceptions_dir") else None,
         ratchet_baseline_file=resolve(ratchet["baseline_file"], ".osf/ratchet-baseline")
         if ratchet.get("baseline_file") else None,
+        stale_after_seconds=float(tracking.get("stale_after_seconds", 120.0)),
+        heartbeat_seconds=float(tracking.get("heartbeat_seconds", 15.0)),
+        memory_enabled=bool(memory.get("enabled", True)),
+        memory_brief_max_chars=int(memory.get("brief_max_chars", 2000)),
+        memory_proposal_threshold=int(memory.get("proposal_threshold", 3)),
     )
 
 
@@ -441,6 +468,15 @@ timeouts:                         # seconds; hung stages are killed, not waited 
 # ratchet:
 #   exceptions_dir: .osf/exceptions
 #   baseline_file: .osf/ratchet-baseline
+
+# tracking:                       # agent tracking (osf track, osf board)
+#   stale_after_seconds: 120      # heartbeat older than this = run presumed dead
+#   heartbeat_seconds: 15         # how often a live run beats its heartbeat
+
+# memory:                         # episodic memory briefs + rule proposals
+#   enabled: true
+#   brief_max_chars: 2000         # cap on the memory brief injected into a run
+#   proposal_threshold: 3         # same failure signature in N runs -> rule proposal
 
 human_only: [deploy, change-config]
 allow_same_family: false

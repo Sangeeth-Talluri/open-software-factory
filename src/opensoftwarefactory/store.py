@@ -13,6 +13,18 @@ so several processes can share one file; every public method is
 guarded by a lock, so one Store can be shared across threads; and a
 ``meta`` table stamps the schema version so future migrations have a
 place to start from.
+
+v0.3 adds three layers on the same philosophy:
+
+- ``track_events`` + ``run_heartbeats`` — the agent-tracking stream:
+  one ordered event per thing a run did, stamped with the acting
+  agent's identity (harness, model, family), plus a heartbeat row
+  per live run so a silent run can be told from a working one.
+- ``decisions`` — human decisions recorded against a run (today:
+  from the local board). A decision is data in this DB; ``osf run``
+  and ``osf resume`` consume it, the board only records it.
+- ``memories`` — one episodic record per finished run, the raw
+  material for the memory layer's briefs and rule proposals.
 """
 
 from __future__ import annotations
@@ -26,7 +38,7 @@ from pathlib import Path
 
 from .errors import StoreError
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -82,6 +94,55 @@ CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+CREATE TABLE IF NOT EXISTS track_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    ts REAL NOT NULL,
+    kind TEXT NOT NULL,   -- run_started | stage_entered | stage_exited |
+                          -- agent_action | check_result | escalation |
+                          -- heartbeat | human_stop | verdict
+    stage TEXT NOT NULL DEFAULT '',
+    harness TEXT,
+    model TEXT,
+    family TEXT,
+    payload TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS run_heartbeats (
+    run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+    ts REAL NOT NULL,
+    stage TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    item_id TEXT NOT NULL,
+    decision TEXT NOT NULL,   -- approve | reject
+    who TEXT NOT NULL,
+    ts REAL NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    consumed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL,
+    item_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    areas TEXT NOT NULL DEFAULT '[]',
+    spec_gist TEXT NOT NULL DEFAULT '',
+    harness TEXT,
+    model TEXT,
+    family TEXT,
+    verdict TEXT,
+    failure_signatures TEXT NOT NULL DEFAULT '[]',
+    critic_blocking TEXT NOT NULL DEFAULT '[]',
+    measure_before REAL,
+    measure_after REAL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    duration_seconds REAL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
 """
 
 
@@ -104,7 +165,10 @@ class Store:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        # RLock, not Lock: some guarded methods compose others
+        # (search/evidence queries read through list_memories), and a
+        # plain lock would deadlock on the nested acquire.
+        self._lock = threading.RLock()
         try:
             self.db = sqlite3.connect(str(self.path), timeout=30.0, check_same_thread=False)
         except sqlite3.Error as exc:
@@ -122,14 +186,20 @@ class Store:
             raise StoreError(f"could not initialise store at {self.path}: {exc}") from exc
 
     def _stamp_schema_version(self):
-        """v0.2 adds only new tables, so migrating a v0.1 database is
-        create-if-missing (done by SCHEMA) plus this stamp. Fresh and
-        migrated databases both end at SCHEMA_VERSION."""
+        """Migrations so far only add tables, so migrating an older
+        database is create-if-missing (done by SCHEMA) plus moving
+        this stamp up. Fresh and migrated databases both end at
+        SCHEMA_VERSION; a stamp from the future is left alone."""
         row = self.db.execute(
             "SELECT value FROM meta WHERE key='schema_version'").fetchone()
         if row is None:
             self.db.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
+        elif int(row["value"]) < SCHEMA_VERSION:
+            self.db.execute(
+                "UPDATE meta SET value=? WHERE key='schema_version'",
                 (str(SCHEMA_VERSION),),
             )
 
@@ -292,3 +362,152 @@ class Store:
             (time.time(), run_id),
         )
         self.db.commit()
+
+    @_guarded
+    def list_runs_recent(self, limit: int = 20) -> list[dict]:
+        return [dict(r) for r in self.db.execute(
+            "SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,))]
+
+    # -- tracking stream (v0.3) ---------------------------------------
+    @_guarded
+    def log_track_event(self, run_id: int, kind: str, stage: str = "",
+                        harness: str | None = None, model: str | None = None,
+                        family: str | None = None, payload: dict | None = None):
+        self.db.execute(
+            "INSERT INTO track_events(run_id, ts, kind, stage, harness, model, family, payload) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (run_id, time.time(), kind, stage, harness, model, family,
+             json.dumps(payload or {})),
+        )
+        self.db.commit()
+
+    @_guarded
+    def track_events(self, run_id: int) -> list[dict]:
+        out = []
+        for r in self.db.execute(
+                "SELECT * FROM track_events WHERE run_id=? ORDER BY id", (run_id,)):
+            d = dict(r)
+            d["payload"] = json.loads(d["payload"])
+            out.append(d)
+        return out
+
+    @_guarded
+    def last_track_event(self, run_id: int) -> dict | None:
+        row = self.db.execute(
+            "SELECT * FROM track_events WHERE run_id=? ORDER BY id DESC LIMIT 1",
+            (run_id,)).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        d["payload"] = json.loads(d["payload"])
+        return d
+
+    @_guarded
+    def beat_heartbeat(self, run_id: int, stage: str = ""):
+        self.db.execute(
+            "INSERT INTO run_heartbeats(run_id, ts, stage) VALUES (?,?,?) "
+            "ON CONFLICT(run_id) DO UPDATE SET ts=excluded.ts, stage=excluded.stage",
+            (run_id, time.time(), stage),
+        )
+        self.db.commit()
+
+    @_guarded
+    def heartbeat(self, run_id: int) -> dict | None:
+        row = self.db.execute(
+            "SELECT * FROM run_heartbeats WHERE run_id=?", (run_id,)).fetchone()
+        return dict(row) if row else None
+
+    # -- human decisions (v0.3) ----------------------------------------
+    @_guarded
+    def record_decision(self, run_id: int, item_id: str, decision: str,
+                        who: str, note: str = "") -> int:
+        if decision not in ("approve", "reject"):
+            raise StoreError(f"decision must be 'approve' or 'reject', got {decision!r}")
+        cur = self.db.execute(
+            "INSERT INTO decisions(run_id, item_id, decision, who, ts, note) VALUES (?,?,?,?,?,?)",
+            (run_id, item_id, decision, who, time.time(), note),
+        )
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    @_guarded
+    def decisions_for_run(self, run_id: int) -> list[dict]:
+        return [dict(r) for r in self.db.execute(
+            "SELECT * FROM decisions WHERE run_id=? ORDER BY id", (run_id,))]
+
+    @_guarded
+    def latest_decision(self, run_id: int) -> dict | None:
+        row = self.db.execute(
+            "SELECT * FROM decisions WHERE run_id=? ORDER BY id DESC LIMIT 1",
+            (run_id,)).fetchone()
+        return dict(row) if row else None
+
+    @_guarded
+    def unconsumed_decisions(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute(
+            "SELECT * FROM decisions WHERE consumed=0 ORDER BY id")]
+
+    @_guarded
+    def consume_decision(self, decision_id: int):
+        self.db.execute("UPDATE decisions SET consumed=1 WHERE id=?", (decision_id,))
+        self.db.commit()
+
+    # -- episodic memories (v0.3) ---------------------------------------
+    @_guarded
+    def record_memory(self, record: dict) -> int:
+        cur = self.db.execute(
+            "INSERT INTO memories(run_id, item_id, title, areas, spec_gist, harness, "
+            "model, family, verdict, failure_signatures, critic_blocking, "
+            "measure_before, measure_after, attempts, duration_seconds, "
+            "input_tokens, output_tokens, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (record["run_id"], record["item_id"], record.get("title", ""),
+             json.dumps(record.get("areas", [])),
+             record.get("spec_gist", ""), record.get("harness"),
+             record.get("model"), record.get("family"), record.get("verdict"),
+             json.dumps(record.get("failure_signatures", [])),
+             json.dumps(record.get("critic_blocking", [])),
+             record.get("measure_before"), record.get("measure_after"),
+             int(record.get("attempts", 0)), record.get("duration_seconds"),
+             int(record.get("input_tokens", 0)), int(record.get("output_tokens", 0)),
+             time.time()),
+        )
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    @staticmethod
+    def _memory_row(row) -> dict:
+        d = dict(row)
+        d["areas"] = json.loads(d["areas"])
+        d["failure_signatures"] = json.loads(d["failure_signatures"])
+        d["critic_blocking"] = json.loads(d["critic_blocking"])
+        return d
+
+    @_guarded
+    def list_memories(self, limit: int | None = None) -> list[dict]:
+        sql = "SELECT * FROM memories ORDER BY id DESC"
+        rows = (self.db.execute(sql + " LIMIT ?", (limit,)) if limit is not None
+                else self.db.execute(sql))
+        return [self._memory_row(r) for r in rows]
+
+    @_guarded
+    def get_memory(self, memory_id: int) -> dict | None:
+        row = self.db.execute(
+            "SELECT * FROM memories WHERE id=?", (memory_id,)).fetchone()
+        return self._memory_row(row) if row else None
+
+    @_guarded
+    def search_memories(self, text: str) -> list[dict]:
+        needle = text.lower()
+        return [m for m in self.list_memories()
+                if needle in m["title"].lower()
+                or needle in m["spec_gist"].lower()
+                or needle in m["item_id"].lower()
+                or any(needle in s.lower() for s in m["failure_signatures"])]
+
+    @_guarded
+    def memory_signature_evidence(self, signature: str) -> list[dict]:
+        """All memory records that saw this failure signature —
+        the evidence base for a rule proposal."""
+        return [m for m in self.list_memories()
+                if signature in m["failure_signatures"]]
