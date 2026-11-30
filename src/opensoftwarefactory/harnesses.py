@@ -8,7 +8,9 @@ edit files can be a harness:
   driving any :class:`~opensoftwarefactory.models.ModelProvider`
   through a small JSON action protocol (read / write / run / done).
 - :class:`ClaudeCodeHarness`, :class:`CodexHarness`,
-  :class:`AiderHarness` — shell out to the respective CLI.
+  :class:`AiderHarness`, :class:`GeminiCliHarness`,
+  :class:`CopilotCliHarness`, :class:`OpenHandsHarness` — shell out
+  to the respective CLI.
 - :class:`ShellHarness` — any other CLI agent, via a command template.
 - :class:`ScriptedHarness` — deterministic file writes, for tests and
   the offline demo.
@@ -29,15 +31,29 @@ from pathlib import Path
 from typing import Callable
 
 from .checks import run_command
+from .errors import HarnessError, HarnessUnavailable
 from .models import Message, ModelProvider
 
-
-class HarnessError(RuntimeError):
-    pass
-
-
-class HarnessUnavailable(HarnessError):
-    """The harness cannot run in this environment (e.g. CLI missing)."""
+__all__ = [
+    "ACTION_PROTOCOL",
+    "AiderHarness",
+    "BuiltinLoopHarness",
+    "ClaudeCodeHarness",
+    "CliHarness",
+    "CodexHarness",
+    "CopilotCliHarness",
+    "GeminiCliHarness",
+    "HARNESS_KINDS",
+    "Harness",
+    "HarnessError",
+    "HarnessResult",
+    "HarnessTask",
+    "HarnessUnavailable",
+    "OpenHandsHarness",
+    "ScriptedHarness",
+    "ShellHarness",
+    "harness_from_config",
+]
 
 
 @dataclass
@@ -159,9 +175,12 @@ class BuiltinLoopHarness(Harness):
 
     name = "builtin"
 
-    def __init__(self, provider: ModelProvider, *, max_steps: int = 25):
+    def __init__(self, provider: ModelProvider, *, max_steps: int = 25,
+                 command_timeout: float = 300.0, model_timeout: float = 300.0):
         self.provider = provider
         self.max_steps = max_steps
+        self.command_timeout = command_timeout
+        self.model_timeout = model_timeout
 
     def run(self, task: HarnessTask) -> HarnessResult:
         before = _snapshot(task.workspace)
@@ -172,7 +191,7 @@ class BuiltinLoopHarness(Harness):
         log_lines: list[str] = []
         human_hits: list[str] = []
         for step in range(1, self.max_steps + 1):
-            completion = self.provider.complete(messages)
+            completion = self.provider.complete(messages, timeout=self.model_timeout)
             text = completion.text.strip()
             messages.append(Message("assistant", text))
             action = _parse_action(text)
@@ -221,7 +240,7 @@ class BuiltinLoopHarness(Harness):
                     human_hits.append(forbidden)
                     return (f"refused: '{forbidden}' is on the human-only list. "
                             "The factory stops for a person instead of doing this.")
-            code, out = run_command([str(a) for a in argv], ws, timeout=300.0)
+            code, out = run_command([str(a) for a in argv], ws, timeout=self.command_timeout)
             return f"exit={code}\n{out[-4000:]}"
         return f"error: unknown action {kind!r}"
 
@@ -254,6 +273,8 @@ class CliHarness(Harness):
 
     cli_name = ""
     install_hint = ""
+    # Seconds the CLI may run before run_command reports a timeout.
+    timeout: float = 1800.0
 
     def _argv(self, task: HarnessTask) -> list[str]:
         raise NotImplementedError
@@ -268,7 +289,7 @@ class CliHarness(Harness):
         if not ok:
             raise HarnessUnavailable(reason)
         before = _snapshot(task.workspace)
-        code, out = run_command(self._argv(task), task.workspace, timeout=1800.0)
+        code, out = run_command(self._argv(task), task.workspace, timeout=self.timeout)
         changed = _changed_files(task.workspace, before)
         return HarnessResult(
             success=(code == 0),
@@ -305,6 +326,34 @@ class AiderHarness(CliHarness):
         return ["aider", "--message", task.prompt, "--yes-always", "--no-auto-commits"]
 
 
+class GeminiCliHarness(CliHarness):
+    name = "gemini-cli"
+    cli_name = "gemini"
+    install_hint = "Install the Gemini CLI: https://github.com/google-gemini/gemini-cli"
+
+    def _argv(self, task):
+        # -p is the CLI's documented headless (non-interactive) mode.
+        return ["gemini", "-p", task.prompt]
+
+
+class CopilotCliHarness(CliHarness):
+    name = "copilot-cli"
+    cli_name = "copilot"
+    install_hint = "Install the Copilot CLI: https://docs.github.com/copilot/how-tos/set-up/install-copilot-cli"
+
+    def _argv(self, task):
+        return ["copilot", "-p", task.prompt, "--allow-all-tools"]
+
+
+class OpenHandsHarness(CliHarness):
+    name = "openhands"
+    cli_name = "openhands"
+    install_hint = "Install OpenHands: https://docs.openhands.dev/"
+
+    def _argv(self, task):
+        return ["openhands", "--headless", "-t", task.prompt]
+
+
 class ShellHarness(CliHarness):
     """Any CLI agent, via a command template.
 
@@ -327,7 +376,16 @@ class ShellHarness(CliHarness):
         return shlex.split(rendered)
 
 
-HARNESS_KINDS = ("builtin", "claude-code", "codex", "aider", "shell", "scripted")
+HARNESS_KINDS = ("builtin", "claude-code", "codex", "aider", "gemini-cli",
+                 "copilot-cli", "openhands", "shell", "scripted")
+
+
+def _with_timeout(harness: Harness, cfg: dict) -> Harness:
+    """Apply the config's ``timeout_seconds`` to a CLI harness."""
+    timeout = cfg.get("timeout_seconds")
+    if timeout is not None and isinstance(harness, CliHarness):
+        harness.timeout = float(timeout)
+    return harness
 
 
 def harness_from_config(cfg: dict, build_provider: ModelProvider | None = None) -> Harness:
@@ -335,18 +393,29 @@ def harness_from_config(cfg: dict, build_provider: ModelProvider | None = None) 
     if kind == "builtin":
         if build_provider is None:
             raise HarnessError("builtin harness needs a build model provider")
-        return BuiltinLoopHarness(build_provider, max_steps=int(cfg.get("max_steps", 25)))
+        return BuiltinLoopHarness(
+            build_provider,
+            max_steps=int(cfg.get("max_steps", 25)),
+            command_timeout=float(cfg.get("command_timeout_seconds", 300.0)),
+            model_timeout=float(cfg.get("model_timeout_seconds", 300.0)),
+        )
     if kind == "claude-code":
-        return ClaudeCodeHarness()
+        return _with_timeout(ClaudeCodeHarness(), cfg)
     if kind == "codex":
-        return CodexHarness()
+        return _with_timeout(CodexHarness(), cfg)
     if kind == "aider":
-        return AiderHarness()
+        return _with_timeout(AiderHarness(), cfg)
+    if kind == "gemini-cli":
+        return _with_timeout(GeminiCliHarness(), cfg)
+    if kind == "copilot-cli":
+        return _with_timeout(CopilotCliHarness(), cfg)
+    if kind == "openhands":
+        return _with_timeout(OpenHandsHarness(), cfg)
     if kind == "shell":
         template = cfg.get("command")
         if not template:
             raise HarnessError("shell harness needs a 'command' template in factory.yaml")
-        return ShellHarness(str(template))
+        return _with_timeout(ShellHarness(str(template)), cfg)
     if kind == "scripted":
         return ScriptedHarness(cfg.get("writes", {}))
     raise HarnessError(f"unknown harness: {kind!r} (known: {', '.join(HARNESS_KINDS)})")
