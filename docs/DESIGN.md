@@ -233,6 +233,99 @@ user. The init template's front matter omits `areas`/`acceptance`
 on purpose: `osf add`'s `SpecError` enumerates exactly those,
 which is the lesson.
 
+## Evals: proving the factory itself (v0.5)
+
+Everything above proves *one change*. The eval layer proves *the
+factory*: whether swapping a model, changing a harness, editing the
+rules, or upgrading the factory made its output better or worse.
+Per-change checks cannot answer that — every individual change can
+pass while the overall keep rate quietly drops. None of the 18
+landscape projects ships this layer in-product (OpenHands and
+SWE-agent plug into SWE-bench for research; SWE-Factory builds eval
+*data*; Aider's benchmark is external), which is why it is built
+here rather than borrowed.
+
+**Golden suites.** A suite is a directory of cases
+(`evals/starter/` ships five). Each case is a starting repo (a
+`setup.py` generator or a static `repo/` — tiny, generated, never
+downloaded), a normal factory spec, the expected outcome class
+(`keep` / `reject-revert` / `reject-checks` / `reject` /
+`human-stop`), optional expected properties (files that must exist
+on the kept branch, a command that must pass there), and a `hard`
+flag for cases that must never regress. A case may ship its own
+`factory.yaml`; otherwise the operator's config applies.
+
+**Runner.** `osf eval run` drives each case through the *real*
+pipeline — no special eval path — in isolated staging: a fresh
+fixture repo, a per-repetition state DB, and **absolutized paths**
+(a relative-path run taught us why: `git -C <repo> worktree add`
+resolves relative paths against the repo, not the CWD, and the
+copy-mode change detector skips any path containing `.osf` — either
+one silently corrupts the revert test's view of what changed).
+Repetitions (`--k`, default 1) exist because pass^k is meaningless
+at k=1; the scorecard says so rather than printing a fake number.
+Every rep is recorded in the project state DB (schema v5:
+`eval_runs`, `eval_case_results`), including the per-rep state DB
+path, so traces stay exportable after the staging is gone.
+
+**Scoring.** Resolved = the verdict matched the expectation *and*,
+for keeps, the expected properties verified on the kept branch.
+Alongside the resolved rate and pass^k, the scorecard reports
+revert-kill precision (of the cases designed to be unproven, the
+fraction the revert test actually caught), cost per resolved case
+(tokens always; money only when every call was priced — otherwise
+"unknown", never invented), and **false keeps and false rejects
+first, before any average**: a false keep — the factory kept a
+change the suite says it must not — is the worst outcome a factory
+can produce, and it never hides inside a mean.
+
+**Fingerprints.** Every scorecard carries a configuration
+fingerprint: the factory version, each case's stage models,
+harness, and rules hash, combined. `compare` and `gate` warn when
+two scorecards' fingerprints differ — scores from different
+configurations are different measurements, not a trend.
+
+**The gate.** `osf eval gate` applies the keep/revert rule from
+Microsoft's document-quality loop, exactly as stated there: a
+candidate replaces the baseline only if (1) it wins more case
+comparisons than it loses, (2) the weakest decile of case scores
+does not get worse, and (3) no `hard` case regresses and no new
+false keep appears. Rule 2 is the interesting one — it reverts
+changes that win overall while their weakest outputs rot — and it
+is unit-tested in exactly that shape.
+
+**OpenAgentEval export.** `osf eval export` writes an eval run's
+traces in OpenAgentEval's import format: one Trace per rep (the
+tracking stream as spans, one `llm` span per recorded model call,
+`final_state.outcome` as the graded fact) plus a dataset whose
+expectations are the cases' declared outcome classes, so
+`oae replay` re-grades the factory with an independent
+implementation. Spans inherit the build attempt number from the
+tracking stream — without it, a check re-run after attempt 3 reads
+as the same call repeated, and loop detection fires on honest
+retries.
+
+**Honest limits.**
+
+- Scores from **scripted providers measure the pipeline's
+  discipline** — the gates, the revert test, the critic wiring —
+  **not any real model's skill**. The scorecard prints this
+  wherever scripted scores appear. Point a case's `factory.yaml`
+  at real models to measure those; the machinery is the same.
+- With a scripted *harness* the build provider is never called
+  (the harness writes files directly), so recorded tokens are the
+  critic's alone. Token totals on scripted runs are real but
+  partial in exactly that way.
+- A case declared with the generic expectation `reject` exports
+  that literal class to OpenAgentEval; specific actual outcomes
+  (reject-revert / reject-checks) will not equal it under
+  `final_state_match`. Declare specific expectations for cases
+  you export.
+- The suite is only as honest as its cases. Five starter cases
+  prove the machinery; a team adopting this should grow the suite
+  from its own escaped defects — every production false keep
+  deserves to become a `hard` case.
+
 ## Design decisions worth knowing
 
 - **Commands are argv lists, never shell strings.** Check and measure

@@ -63,6 +63,19 @@ reason). Nothing is marked covered that the tests and demos in
 | 2.10 | Multi-agent role pipelines (MetaGPT/ChatDev SOPs) | NOT-APPLICABLE by design — the factory is a host-orchestrated builder + critic; role-play companies are a different architecture, not a missing feature |
 | 2.11 | Benchmark suites (SWE-bench lineage) | NOT-APPLICABLE — this is a shipping factory; agent evaluation is OpenAgentEval's job (see README's stack section) |
 
+> **Addendum (v0.5, after this retrospective was written):** the
+> disposition above was half right. External benchmark suites
+> (SWE-bench lineage) remain not-applicable — but the audit missed
+> the distinction between *benchmarking agents* and *evaluating
+> this factory's own output over time*. The second one is a
+> shipping-factory concern: without it, a model swap or rules edit
+> that quietly lowers the keep rate is invisible. v0.5 builds it
+> (`osf eval`: golden suites, scorecards with false keeps broken
+> out, the document-quality keep/revert gate, fingerprints) and
+> wires it to OpenAgentEval by export rather than by absorbing it —
+> the stack split in the README stands. The miss is recorded here
+> rather than edited away: the original row is unchanged above.
+
 ## 3. Real-user readiness (the walk, 2026-11-30)
 
 Walked as a stranger: clean directory → `osf init` → `osf validate`

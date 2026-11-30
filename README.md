@@ -9,14 +9,14 @@
 </p>
 
 <p align="center">
-  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-271%20passing-brightgreen.svg" alt="Tests: 271 passing"></a>
-  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/coverage-90%25-brightgreen.svg" alt="Coverage: 90%"></a>
+  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-315%20passing-brightgreen.svg" alt="Tests: 315 passing"></a>
+  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/coverage-89%25-brightgreen.svg" alt="Coverage: 89%"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+"></a>
 </p>
 
 <p align="center">
-  <em>The tests and coverage badges record a local run — 271 passing, 90% line
+  <em>The tests and coverage badges record a local run — 315 passing, 89% line
   coverage, see <a href="docs/DEMO.md">docs/DEMO.md</a>.
   A GitHub Actions workflow is not in this repo yet, so there is no live CI status to show.</em>
 </p>
@@ -314,6 +314,94 @@ default 3 runs), the factory writes a draft rule under
 `rules/proposals/` with the run ids as evidence. Promoting it into
 `rules/` is a human's edit, never the factory's.
 
+## Evals: proving the factory itself
+
+Everything above proves *one change*. The eval layer (v0.5) proves
+*the factory*: whether a new model, a new harness, a rules edit, or
+a factory upgrade made its output better or worse — the question
+per-change checks cannot answer, because every individual change
+can pass while the overall keep rate quietly drops.
+
+A **golden suite** is a directory of cases (five ship in
+[`evals/starter/`](evals/starter/)): each is a tiny generated repo,
+a normal spec, the outcome a correct factory must produce (`keep`,
+`reject-revert`, `reject-checks`, `human-stop`), optional expected
+files / a verification command for keeps, and a `hard` flag for
+cases that must never regress. `osf eval run` drives every case
+through the real pipeline, k times, and scores what happened:
+
+```
+$ osf eval run --suite evals/starter --k 2
+
+eval run 1 — suite 'starter' (k=2, fingerprint 94f4c719932478ae)
+
+false keeps: none
+false rejects: none
+
+resolved: 10/10 reps (100%)
+pass^2: 100% of cases resolved on every rep
+worst case score: 100%
+revert-kill precision: 100%
+tokens: 1396 (unknown total; cost per resolved: unknown)
+mean attempts: 1.2 · mean duration: 0.8s
+
+  case                       hard  expected       score  outcomes
+  broken-acceptance                reject-checks   100%  reject-checks, reject-checks
+  bugfix-keep                yes   keep            100%  keep, keep
+  cosmetic-revert-kill       yes   reject-revert   100%  reject-revert, reject-revert
+  human-only-stop            yes   human-stop      100%  human-stop, human-stop
+  multi-file-feature               keep            100%  keep, keep
+
+Note: these scores were produced with scripted providers. They measure
+the pipeline's discipline — the spec gate, the honest checks, the
+revert test, the critic wiring — not any real model's skill.
+```
+
+**False keeps and false rejects sit at the top of every
+scorecard**, before any average: a false keep — the factory kept a
+change the suite says it must not — is the worst outcome a factory
+can produce, and it never hides inside a mean. Cost is reported
+per resolved case, in tokens always and in money only when every
+model call was priced; otherwise it says "unknown". Every
+scorecard carries a **configuration fingerprint** (factory version
++ each case's models, harness, and rules hash); comparisons warn
+when fingerprints differ, because scores from different
+configurations are different measurements, not a trend.
+
+**The gate** decides whether a changed configuration may replace
+the baseline, using the keep/revert rule from Microsoft's
+document-quality loop, exactly as stated there. A candidate passes
+only if (1) it wins more case comparisons than it loses, (2) the
+weakest decile of case scores does not get worse, and (3) no
+`hard` case regresses and no new false keep appears:
+
+```
+$ osf eval baseline --suite starter     # after a good run
+$ osf eval run --suite evals/starter    # after changing something
+$ osf eval compare --suite starter
+$ osf eval gate --suite starter         # exit 1 = the change is reverted
+```
+
+And the two projects connect: `osf eval export` writes a run's
+traces in [OpenAgentEval](https://github.com/Sangeeth-Talluri/open-agent-eval)'s
+import format (tracking stream → spans, `final_state.outcome` as
+the graded fact), so an independent evaluator re-grades the
+factory:
+
+```
+$ osf eval export --suite starter --out oae-export/
+$ oae replay --traces oae-export/traces.jsonl --dataset oae-export/dataset.jsonl \
+      --evaluators final_state_match,max_steps,loop_detection --out oae-report/
+resolved: 100% (10/10 runs, 5 tasks)
+```
+
+The starter suite runs on scripted providers, so its scores
+measure the pipeline's discipline, not a model's skill — point a
+case's `factory.yaml` at real models to measure those. The full
+demo, including a gate failure caused by a builder that learned to
+game the revert test, is in [docs/DEMO.md](docs/DEMO.md) and
+runnable as `python examples/run_demo_v5.py`.
+
 ## Dependencies, budgets, PRs, notifications, fixtures
 
 v0.4 came out of a written retrospective
@@ -397,8 +485,17 @@ harness, model, or intake source unavailable.
   adapters, the tracking / board / memory layers, and the v0.4
   additions (dependencies, budgets, PR stage, notifications,
   behavior fixtures, doctor, draft, dry-run) are implemented
-  and tested (271 tests, 90% line coverage, including end-to-end
+  and tested (315 tests, 89% line coverage, including end-to-end
   kept/rejected runs and a proven-parallel wave).
+- The eval layer is verified end-to-end on scripted providers:
+  the starter suite resolves 5/5 cases (10/10 reps at k=2), the
+  demo (`examples/run_demo_v5.py`) produces a real false keep and
+  a real gate failure from a builder that games the revert test,
+  and the OpenAgentEval export is graded by that project's own
+  CLI and importer in integration tests. No eval run against a
+  real model has been done in this environment (no keys exist
+  here) — scripted scores measure the pipeline's discipline, and
+  every scripted scorecard says so in plain words.
 - The PR stage is verified against a **fake `gh`** (a script on
   PATH) and an injected runner — no real GitHub PR has been opened
   by this code in testing, because this environment has no GitHub
@@ -456,7 +553,11 @@ Three small, single-purpose tools that fit together:
 - **OpenSoftwareFactory** (this repo) — build software: turn specs into verified, reviewed code changes.
 
 Evaluate the agent, gather the data, build the software — each
-tool is usable alone; together they cover the loop.
+tool is usable alone; together they cover the loop. Since v0.5 the
+first and third are wired together: the factory's eval layer
+exports its run traces in OpenAgentEval's import format, so the
+evaluator independently re-grades what the factory produced (see
+"Evals: proving the factory itself" above).
 
 ## Docs
 

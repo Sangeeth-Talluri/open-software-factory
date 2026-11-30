@@ -1,5 +1,99 @@
 # Changelog
 
+## 0.5.0 — 2026-11-30
+
+The eval layer: system-level evaluation for the factory itself.
+Everything before this release proved *one change*; nothing proved
+the factory — a model swap, harness change, or rules edit could
+quietly lower the keep rate while every individual run still
+passed. An audit of the 18 landscape projects found in-product
+eval layers in none of them (OpenHands/SWE-agent plug into
+SWE-bench for research; SWE-Factory builds eval *data*; Aider's
+benchmark is external), so the layer is built here and wired to
+OpenAgentEval by export. 315 tests (was 271), 89% line coverage
+(was 90% — the new 449-statement `evals.py` lands at 89% and the
+number is published as measured). Store schema v5 (additive:
+`eval_runs`, `eval_case_results`).
+
+**Golden suites** (`osf eval run`)
+- A suite is a directory of cases: a starting repo (a `setup.py`
+  generator or a static `repo/` — tiny, generated, never
+  downloaded), a normal factory spec, the expected outcome
+  (`keep` / `reject-revert` / `reject-checks` / `reject` /
+  `human-stop`), optional expected properties for keeps (files on
+  the kept branch + a verification command), and a `hard` flag.
+  A case may ship its own `factory.yaml`.
+- `evals/starter/` ships five deterministic scripted cases: a real
+  bugfix (keep, hard), a cosmetic change with a vacuous test
+  (reject-revert, hard), a broken acceptance check
+  (reject-checks), a human-only action (human-stop, hard), and a
+  multi-file feature (keep with expected files).
+- The runner drives the real pipeline in isolated staging
+  (fresh fixture repo + per-rep state DB per repetition) with
+  absolutized paths — a relative-path run corrupts the revert
+  test's view of what changed (`git -C` resolves worktree paths
+  against the repo; the copy-mode change detector skips `.osf`
+  paths), found by the eval layer's own first smoke run.
+- `--k N` repetitions (default from `eval.k`, 1): pass^k is only
+  reported for k ≥ 2, and the scorecard says why at k=1.
+
+**Scoring**
+- Resolved rate, pass^k per case + suite worst case, revert-kill
+  precision, mean attempts/duration, and cost per resolved case:
+  tokens always; money only when every call was priced, else
+  "unknown" — never invented.
+- **False keeps and false rejects are broken out at the TOP of
+  every scorecard**, before any average.
+- Every scorecard carries a configuration fingerprint (factory
+  version + each case's models, harness, and rules hash);
+  `compare`/`gate` warn when fingerprints differ.
+- Scripted-provider scorecards print the caveat that they measure
+  the pipeline's discipline, not a real model's skill.
+
+**Baseline, compare, gate** (`osf eval baseline|compare|gate`)
+- The keep/revert rule from Microsoft's document-quality loop,
+  exactly: a candidate passes only if (1) it wins more case
+  comparisons than it loses, (2) the weakest decile of case
+  scores does not get worse, (3) no `hard` case regresses and no
+  new false keep appears. Each rule is unit-tested independently,
+  including a candidate that wins overall and is still reverted
+  because its weakest cases worsened.
+
+**OpenAgentEval wiring** (`osf eval export`)
+- Exports an eval run's traces in OpenAgentEval's import format
+  (`traces.jsonl` + `dataset.jsonl`; tracking stream as spans, one
+  `llm` span per recorded model call, `final_state.outcome` as
+  the graded expectation). Spans inherit the build attempt
+  number, so checks from different attempts are not misread as a
+  repeated-call loop.
+- Verified against the sibling project itself: integration tests
+  grade a real export with OpenAgentEval's own importer, dataset
+  loader, evaluators, and replay runner (skipping cleanly when
+  the sibling repo is absent), and the demo runs its real CLI —
+  `resolved: 100% (10/10 runs, 5 tasks)`, all three deterministic
+  evaluators 10/10. Its `$0.00` cost line renders *unknown* costs
+  (exported as 0.0 with `cost_unknown: true`), documented in
+  DEMO.md rather than presented as free runs.
+
+**Config + demo + docs**
+- An `eval:` section in `factory.yaml` (default suite, k),
+  validated by `osf validate`.
+- `examples/run_demo_v5.py`: baseline run (10/10, pass^2 100%) →
+  a scripted builder variant that games the revert test with an
+  imported helper module → a real FALSE KEEP → compare + gate
+  FAIL with all applicable reasons → OpenAgentEval replay.
+- README gains "Evals: proving the factory itself"; DESIGN.md
+  gains the eval architecture + honest limits;
+  `docs/RETROSPECTIVE.md` §2.11 gains a v0.5 addendum recording
+  that its "benchmark suites: not-applicable" disposition missed
+  the factory-level eval distinction (original row unchanged).
+
+**Existing tests changed (disclosed)**
+- `tests/test_cli.py`: the version assertion moves 0.4.0 → 0.5.0.
+- `tests/test_store_v2.py`: the schema-version assertions move
+  4 → 5 with the v5 migration. No other existing test was edited;
+  all 271 pre-existing tests pass unmodified apart from these.
+
 ## 0.4.0 — 2026-11-30
 
 Built from a written retrospective (`docs/RETROSPECTIVE.md`): the

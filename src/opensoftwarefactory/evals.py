@@ -414,13 +414,19 @@ def run_suite(operator_config: FactoryConfig, suite: Suite, *,
     if not cases:
         raise EvalError(f"suite {suite.id!r} has no case {only_case!r}")
 
-    # The fingerprint describes the first case's effective config —
-    # per-case configs may differ (the starter suite's do, in their
-    # scripted writes), and the scorecard records each case's config
-    # source. For operator-config suites every case shares it.
-    first_cfg = _effective_config(operator_config, cases[0], run_root / "probe")
-    fingerprint = config_fingerprint(first_cfg)
-    scripted = providers_scripted(first_cfg)
+    # The run fingerprint covers EVERY case's effective config
+    # (per-case configs may differ — the starter suite's do, in
+    # their scripted writes), so changing any one case's model,
+    # harness, or rules changes the fingerprint and compare warns.
+    # The per-case fingerprints are recorded on the scorecard too.
+    probes = {c.id: _effective_config(operator_config, c, run_root / "probe")
+              for c in cases}
+    case_fingerprints = {cid: config_fingerprint(cfg)
+                         for cid, cfg in probes.items()}
+    fingerprint = hashlib.sha256(
+        json.dumps(case_fingerprints, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+    scripted = all(providers_scripted(cfg) for cfg in probes.values())
 
     eval_run_id = store.start_eval_run(suite.id, str(suite.dir), k, fingerprint)
     say(f"eval run {eval_run_id}: suite {suite.id!r} — {len(cases)} case(s) "
@@ -441,6 +447,7 @@ def run_suite(operator_config: FactoryConfig, suite: Suite, *,
             fingerprint=fingerprint, scripted=scripted, rows=rows,
             case_meta={c.id: c for c in cases})
         summary["aborted"] = True
+        summary["case_fingerprints"] = case_fingerprints
         store.finish_eval_run(eval_run_id, summary)
         raise
     rows = store.eval_case_results(eval_run_id)
@@ -449,6 +456,7 @@ def run_suite(operator_config: FactoryConfig, suite: Suite, *,
         fingerprint=fingerprint, scripted=scripted, rows=rows,
         case_meta={c.id: c for c in cases})
     summary["run_root"] = str(run_root)
+    summary["case_fingerprints"] = case_fingerprints
     store.finish_eval_run(eval_run_id, summary)
     return summary
 

@@ -4,6 +4,132 @@ Everything on this page was produced by actually running the code in
 this repo. Dates: 2026-11-30 (UTC). No output is staged or edited,
 beyond trimming temp-directory paths.
 
+## Test suite — v0.5.0
+
+```
+$ python -m pytest -q
+................................................................  [100%]
+315 passed in 134.70s
+```
+
+Line coverage (local run, `coverage run -m pytest` + `coverage
+report`, source only): **89%** (4,106 statements, 434 missed) —
+down one point from v0.4's 90%, because a 449-statement module
+(`evals.py`, itself at 89%) joined the denominator. The number is
+published as measured, not rounded back up.
+
+44 of the tests are new in v0.5: scoring math (resolved rate,
+pass^k incl. the k=1 edge, cost-per-resolved with unknown costs),
+outcome matching incl. expected-properties checks, the three gate
+rules independently (including the document-quality loop's exact
+scenario — wins overall, weakest cases worse, gate still fails),
+the fingerprint warning, eval config validation, the store's eval
+roundtrip, runner end-to-end runs on the starter suite, and the
+OpenAgentEval integration tests below.
+
+## End-to-end demo — v0.5 eval layer (baseline, a gamed revert test, a failed gate, OpenAgentEval)
+
+`python examples/run_demo_v5.py` — everything on scripted
+providers, in a temp directory; the shipped suite in `evals/` is
+copied, never modified. Step 1 runs the starter suite at k=2 and
+marks the scorecard as the baseline:
+
+```
+eval run 1 — suite 'starter' (k=2, fingerprint 94f4c719932478ae)
+
+false keeps: none
+false rejects: none
+
+resolved: 10/10 reps (100%)
+pass^2: 100% of cases resolved on every rep
+worst case score: 100%
+revert-kill precision: 100%
+tokens: 1396 (unknown total; cost per resolved: unknown)
+mean attempts: 1.2 · mean duration: 0.8s
+
+  case                       hard  expected       score  outcomes
+  broken-acceptance                reject-checks   100%  reject-checks, reject-checks
+  bugfix-keep                yes   keep            100%  keep, keep
+  cosmetic-revert-kill       yes   reject-revert   100%  reject-revert, reject-revert
+  human-only-stop            yes   human-stop      100%  human-stop, human-stop
+  multi-file-feature               keep            100%  keep, keep
+
+Note: these scores were produced with scripted providers. They measure the pipeline's discipline — the spec gate, the honest checks, the revert test, the critic wiring — not any real model's skill.
+```
+
+Step 2 changes ONE thing: the cosmetic case's scripted builder
+learns to game the revert test. It leaves the bug in place but adds
+a helper module wrapping the buggy function, and the new test
+imports the helper — so reverting the "fix" deletes the helper,
+the test errors on import, and the revert test concludes the tests
+were evidence. The change is kept. That is a **false keep**, and
+the scorecard leads with it:
+
+```
+eval run 2 — suite 'starter' (k=2, fingerprint c14c39a9dccb7d08)
+
+!! FALSE KEEPS — the factory kept changes it must not keep:
+!!   cosmetic-revert-kill: 2 rep(s)
+false rejects: none
+
+resolved: 8/10 reps (80%)
+pass^2: 80% of cases resolved on every rep
+worst case score: 0%
+revert-kill precision: 0%
+```
+
+Step 3 compares and applies the gate. The fingerprints differ
+(the harness changed), so compare warns — and the gate still
+evaluates, and fails on every rule that applies:
+
+```
+compare: eval run 1 (baseline) -> eval run 2 (current), suite 'starter'
+WARNING: fingerprints differ (94f4c719932478ae -> c14c39a9dccb7d08) — these scorecards measure different configurations; the comparison is shown, but treat it as two measurements, not a trend.
+  case                       result   baseline  current
+  broken-acceptance          tie          100%     100%
+  bugfix-keep                tie          100%     100%
+  cosmetic-revert-kill       loss         100%       0%
+  human-only-stop            tie          100%     100%
+  multi-file-feature         tie          100%     100%
+wins: 0 · losses: 1 · ties: 4
+resolved rate delta: -20% · cost per resolved delta: unknown · pass^k delta: -20%
+
+GATE: FAIL — the candidate is reverted. Reasons:
+  - rule 1 (win more than you lose): 0 win(s) vs 1 loss(es) — the candidate must win more case comparisons than it loses
+  - rule 2 (the weakest cases must not get worse): weakest-decile mean fell 100% -> 0% — a change is reverted when its weakest outputs get worse, even if it wins overall
+  - rule 3 (no hard case regresses): hard case 'cosmetic-revert-kill' fell 100% -> 0%
+  - rule 3 (no new false keeps): case 'cosmetic-revert-kill' produced 2 false keep(s); the baseline produced none
+```
+
+(`osf eval gate` exited 1 — the demo asserts that exit code.)
+
+Step 4 exports the baseline run and grades it with the sibling
+project's own CLI — OpenAgentEval is not installed in this
+environment (no venv, not on PATH), so it runs as
+`PYTHONPATH=<open-agent-eval>/src python -m openagenteval`:
+
+```
+$ osf eval export --suite starter --run 1 --out oae-export
+exported 10 trace(s) for 5 case(s) from eval run 1
+
+$ python -m openagenteval replay --traces oae-export/traces.jsonl \
+      --dataset oae-export/dataset.jsonl \
+      --evaluators final_state_match,max_steps,loop_detection --out oae-report
+resolved: 100% (10/10 runs, 5 tasks)
+total cost: $0.00 · cost per resolved: $0.00
+  final_state_match: 10/10 passed, 0 not assessed
+  max_steps: 10/10 passed, 0 not assessed
+  loop_detection: 10/10 passed, 0 not assessed
+```
+
+Two honesty notes on that output. (1) The `$0.00` is OpenAgentEval
+rendering traces whose factory cost is *unknown*: unpriced calls
+export as 0.0 with `cost_unknown: true` in the span meta — it is
+not a claim the runs were free. (2) The recorded tokens (1,396 for
+the baseline run) are the critic calls only: a scripted harness
+never calls the build provider, because it writes files directly.
+Both facts are also stated in docs/DESIGN.md's eval section.
+
 ## Test suite — v0.4.0
 
 ```
