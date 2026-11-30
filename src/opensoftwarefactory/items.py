@@ -1,0 +1,250 @@
+"""Work items and spec validation.
+
+A work item is a markdown spec. Following the Copilot Cowork factory
+practice ("no code without a markdown spec written first"), the spec
+must contain three sections:
+
+- ``## What the change does``
+- ``## How we will know it works``
+- ``## What it must not break``
+
+Machine-readable fields live in YAML front matter between ``---``
+markers at the top of the file:
+
+.. code-block:: yaml
+
+    ---
+    id: slugify-001
+    areas: [src/stringtools.py, tests/]
+    acceptance: "python -m pytest tests/test_stringtools.py -q"
+    test_paths: [tests/]
+    max_attempts: 3
+    same_failure_limit: 2
+    human_only: []
+    measure:
+      name: existing tests still pass
+      command: "python -m pytest tests/test_basics.py -q"
+      count_regex: "(\\d+) passed"
+      direction: not-lower
+    ---
+
+No valid spec -> the factory refuses to build. That is the spec gate.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+REQUIRED_SECTIONS = (
+    "What the change does",
+    "How we will know it works",
+    "What it must not break",
+)
+
+
+class SpecError(ValueError):
+    """Raised when a spec is missing required content or fields."""
+
+
+@dataclass
+class Measure:
+    """A must-not-get-worse measure, evaluated before and after a build."""
+
+    name: str
+    command: str
+    # Regex with one capture group extracting the numeric value. When it
+    # matches a test-runner summary ("3 passed") the count is the value.
+    count_regex: str = r"(\d+(?:\.\d+)?)"
+    direction: str = "not-lower"  # or "not-higher"
+
+    def extract(self, output: str) -> float | None:
+        m = re.search(self.count_regex, output)
+        if not m:
+            return None
+        try:
+            return float(m.group(1))
+        except ValueError:
+            return None
+
+    def is_worse(self, baseline: float, current: float) -> bool:
+        if self.direction == "not-lower":
+            return current < baseline
+        return current > baseline
+
+
+@dataclass
+class WorkItem:
+    id: str
+    title: str
+    spec_text: str  # full markdown, front matter stripped
+    sections: dict[str, str]
+    areas: list[str]
+    acceptance: str  # shell-free command string; split with shlex
+    test_paths: list[str] = field(default_factory=list)
+    max_attempts: int = 3
+    same_failure_limit: int = 3
+    human_only: list[str] = field(default_factory=list)
+    measure: Measure | None = None
+    source_path: str | None = None
+
+    @property
+    def what(self) -> str:
+        return self.sections.get(REQUIRED_SECTIONS[0], "")
+
+    @property
+    def how_we_know(self) -> str:
+        return self.sections.get(REQUIRED_SECTIONS[1], "")
+
+    @property
+    def must_not_break(self) -> str:
+        return self.sections.get(REQUIRED_SECTIONS[2], "")
+
+
+def _split_front_matter(text: str) -> tuple[dict, str]:
+    if not text.startswith("---"):
+        return {}, text
+    end = text.find("\n---", 3)
+    if end == -1:
+        raise SpecError("front matter opens with --- but never closes")
+    raw = text[3:end]
+    try:
+        meta = yaml.safe_load(raw) or {}
+    except yaml.YAMLError as exc:  # pragma: no cover - defensive
+        raise SpecError(f"front matter is not valid YAML: {exc}") from exc
+    if not isinstance(meta, dict):
+        raise SpecError("front matter must be a YAML mapping")
+    return meta, text[end + 4 :].lstrip("\n")
+
+
+def _extract_sections(body: str) -> dict[str, str]:
+    """Split markdown body on '## ' headings."""
+    sections: dict[str, str] = {}
+    current: str | None = None
+    buf: list[str] = []
+    for line in body.splitlines():
+        if line.startswith("## "):
+            if current is not None:
+                sections[current] = "\n".join(buf).strip()
+            current = line[3:].strip()
+            buf = []
+        elif current is not None:
+            buf.append(line)
+    if current is not None:
+        sections[current] = "\n".join(buf).strip()
+    return sections
+
+
+def _extract_title(body: str, meta: dict) -> str:
+    for line in body.splitlines():
+        if line.startswith("# "):
+            return line[2:].strip()
+    if meta.get("title"):
+        return str(meta["title"])
+    return ""
+
+
+def parse_spec(text: str, source_path: str | None = None) -> WorkItem:
+    """Parse and validate a spec. Raises SpecError on any problem."""
+    meta, body = _split_front_matter(text)
+    sections = _extract_sections(body)
+
+    problems: list[str] = []
+    for name in REQUIRED_SECTIONS:
+        if name not in sections:
+            problems.append(f"missing required section '## {name}'")
+        elif len(sections[name]) < 10:
+            problems.append(f"section '## {name}' is effectively empty")
+
+    item_id = str(meta.get("id") or "").strip()
+    if not item_id:
+        problems.append("front matter must set a non-empty 'id'")
+    title = _extract_title(body, meta)
+    if not title:
+        problems.append("spec must have a '# Title' heading (or 'title' in front matter)")
+
+    areas = meta.get("areas") or []
+    if not isinstance(areas, list) or not areas:
+        problems.append("front matter must declare non-empty 'areas' (files/areas this item touches)")
+    acceptance = str(meta.get("acceptance") or "").strip()
+    if not acceptance:
+        problems.append("front matter must set 'acceptance' (the check command the factory runs itself)")
+
+    if problems:
+        raise SpecError("invalid spec: " + "; ".join(problems))
+
+    measure = None
+    raw_measure = meta.get("measure")
+    if raw_measure:
+        if not isinstance(raw_measure, dict) or not raw_measure.get("command"):
+            raise SpecError("'measure' must be a mapping with at least a 'command'")
+        direction = str(raw_measure.get("direction", "not-lower"))
+        if direction not in ("not-lower", "not-higher"):
+            raise SpecError("measure.direction must be 'not-lower' or 'not-higher'")
+        measure = Measure(
+            name=str(raw_measure.get("name", "measure")),
+            command=str(raw_measure["command"]),
+            count_regex=str(raw_measure.get("count_regex", Measure.count_regex)),
+            direction=direction,
+        )
+
+    test_paths = meta.get("test_paths") or []
+    human_only = meta.get("human_only") or []
+    return WorkItem(
+        id=item_id,
+        title=title,
+        spec_text=body.strip(),
+        sections=sections,
+        areas=[str(a) for a in areas],
+        acceptance=acceptance,
+        test_paths=[str(p) for p in test_paths],
+        max_attempts=int(meta.get("max_attempts", 3)),
+        same_failure_limit=int(meta.get("same_failure_limit", 3)),
+        human_only=[str(h) for h in human_only],
+        measure=measure,
+        source_path=source_path,
+    )
+
+
+def load_spec(path: str | Path) -> WorkItem:
+    p = Path(path)
+    return parse_spec(p.read_text(encoding="utf-8"), source_path=str(p))
+
+
+def areas_overlap(a: str, b: str) -> bool:
+    """Do two declared touch-areas overlap?
+
+    Areas are path-ish strings. They overlap when equal, when one is a
+    directory prefix of the other, or when they share a directory
+    prefix segment-by-segment up to a common file parent. Glob-ish
+    trailing components ('src/', 'src/*.py') are treated as their
+    directory part.
+    """
+    def norm(x: str) -> list[str]:
+        x = x.strip().replace("\\", "/")
+        parts = [seg for seg in x.split("/") if seg and seg != "."]
+        # Drop a trailing glob segment like '*.py'
+        if parts and ("*" in parts[-1]):
+            parts = parts[:-1]
+        return parts
+
+    pa, pb = norm(a), norm(b)
+    if not pa or not pb:
+        return True  # an undeclared/empty area overlaps everything
+    # Directory-prefix overlap: one is a prefix of the other.
+    n = min(len(pa), len(pb))
+    if pa[:n] == pb[:n]:
+        # If the shorter one names a file (has an extension in its last
+        # segment) and they differ beyond it, they are sibling files.
+        shorter = pa if len(pa) <= len(pb) else pb
+        if len(pa) != len(pb) and "." in shorter[-1]:
+            return False
+        return True
+    return False
+
+
+def items_conflict(x: WorkItem, y: WorkItem) -> bool:
+    return any(areas_overlap(a, b) for a in x.areas for b in y.areas)

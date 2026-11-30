@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "open-software-factory"
+version = "0.1.0"
+description = "An open software factory: spec-gated, honestly checked, cross-model reviewed automated code changes — on any model and any agent harness."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "Sangeeth Talluri" }]
+keywords = ["software-factory", "ai-agents", "code-generation", "multi-model", "claude-code", "codex", "aider", "devtools"]
+dependencies = [
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+osf = "opensoftwarefactory.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Sangeeth-Talluri/open-software-factory"
+Repository = "https://github.com/Sangeeth-Talluri/open-software-factory"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
