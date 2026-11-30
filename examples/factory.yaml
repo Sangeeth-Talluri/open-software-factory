@@ -1,0 +1,38 @@
+# OpenSoftwareFactory — example configuration.
+# Copy to your project root as factory.yaml and adjust.
+repo: .
+workspace_root: .osf/workspaces
+state_db: .osf/state.db
+reports_dir: .osf/reports
+rules_dir: rules
+
+models:
+  build:
+    # Any OpenAI-compatible endpoint: OpenAI, Groq, Together, a local
+    # vLLM/llama.cpp server — or Ollama (provider: ollama, no key).
+    provider: openai-compatible
+    model: gpt-5.1-codex
+    family: openai
+    api_key_env: OPENAI_API_KEY
+    # base_url: https://api.openai.com/v1
+  critic:
+    # A DIFFERENT family from the builder — the factory refuses to run
+    # until this holds (or you set allow_same_family: true).
+    provider: anthropic
+    model: claude-sonnet-4-5
+    family: anthropic
+    api_key_env: ANTHROPIC_API_KEY
+
+harness:
+  name: builtin        # builtin | claude-code | codex | aider | shell | scripted
+  max_steps: 25
+  # command: "my-agent --task {prompt} --dir {workspace}"   # for name: shell
+
+limits:
+  max_attempts: 3
+  same_failure_limit: 3
+
+# Actions the factory never performs itself. An item (or an agent)
+# that needs one stops the run with a needs-human verdict.
+human_only: [deploy, change-config]
+allow_same_family: false
