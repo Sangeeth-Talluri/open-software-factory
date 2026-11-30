@@ -1,8 +1,9 @@
 """The factory pipeline.
 
-    intake -> spec gate -> workspace -> build -> acceptance checks
-           -> revert test -> critic (different model family)
-           -> verdict (keep / revert) -> report
+    intake -> spec gate -> workspace -> design (when required)
+           -> build -> acceptance checks -> revert test
+           -> critic (different model family)
+           -> verdict (keep / revert) -> post-keep verification -> report
 
 The factory (this host) owns policy. Harnesses propose changes;
 the factory runs the checks itself, enforces attempt limits and the
@@ -29,14 +30,19 @@ import json
 import re
 import shutil
 import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .checks import CheckSpec, run_check
 from .config import ConfigError, FactoryConfig
+from .errors import RatchetError
 from .harnesses import Harness, HarnessTask, harness_from_config
 from .items import WorkItem, items_conflict
-from .models import Message, ModelProvider, provider_from_config
+from .models import Message, ModelError, ModelProvider, provider_from_config
+from .ratchet import Ratchet
 from .rules import load_rules
 from .store import Store
 
@@ -79,26 +85,141 @@ def is_git_repo(path: Path) -> bool:
     return code == 0
 
 
+class _UsageRecorder(ModelProvider):
+    """Wraps a provider and records token usage (with priced cost
+    when the model has a price in factory.yaml) into the state DB
+    under the factory's active run. Cost is None — unknown — unless
+    BOTH per-token prices are configured; it is never invented."""
+
+    def __init__(self, inner: ModelProvider, factory: "Factory", stage: str):
+        self.inner = inner
+        self._factory = factory
+        self._stage = stage
+        self.name = inner.name
+        self.family = inner.family
+        self.model = inner.model
+
+    def complete(self, messages, **kwargs):
+        completion = self.inner.complete(messages, **kwargs)
+        if completion.usage is not None:
+            self._factory._record_usage(self._stage, completion)
+        return completion
+
+    def describe(self) -> str:
+        return self.inner.describe()
+
+
 class Factory:
     def __init__(self, config: FactoryConfig, *,
                  build_provider: ModelProvider | None = None,
                  critic_provider: ModelProvider | None = None,
+                 design_provider: ModelProvider | None = None,
+                 escalation_provider: ModelProvider | None = None,
                  harness: Harness | None = None,
                  store: Store | None = None):
         self.config = config
-        self.build_provider = build_provider or provider_from_config(config.stage_model_cfg("build"))
-        self.critic_provider = critic_provider or provider_from_config(config.stage_model_cfg("critic"))
-        if not config.allow_same_family and self.build_provider.family == self.critic_provider.family:
+        self._usage_lock = threading.Lock()
+        self._active_run_id: int | None = None
+
+        build_base = build_provider or provider_from_config(config.stage_model_cfg("build"))
+        critic_base = critic_provider or provider_from_config(config.stage_model_cfg("critic"))
+        if not config.allow_same_family and build_base.family == critic_base.family:
             raise ConfigError(
                 f"build and critic use the same model family "
-                f"({self.build_provider.family!r}). The critic must run on a "
+                f"({build_base.family!r}). The critic must run on a "
                 "different family from the builder — a model does not grade "
                 "its own family's homework. (Set allow_same_family: true to "
                 "override deliberately.)"
             )
-        self.harness = harness or harness_from_config(config.harness_cfg, self.build_provider)
+        if design_provider is not None:
+            design_base = design_provider
+        elif config.models_cfg.get("design"):
+            design_base = provider_from_config(config.design_model_cfg())
+        else:
+            design_base = build_base
+        escalate_base = escalation_provider
+        if escalate_base is None and config.escalate_model_cfg():
+            escalate_base = provider_from_config(config.escalate_model_cfg())
+        if (escalate_base is not None and not config.allow_same_family
+                and escalate_base.family == critic_base.family):
+            raise ConfigError(
+                f"escalation model and critic use the same model family "
+                f"({escalate_base.family!r}): after escalation the critic "
+                "would grade its own family. Change models.escalate or "
+                "models.critic (or set allow_same_family: true deliberately.)"
+            )
+        self._bases = {"build": build_base, "critic": critic_base,
+                       "design": design_base, "escalate": escalate_base}
+        self._wrap_providers()
+        if harness is not None:
+            self.harness = harness
+        else:
+            merged = {**config.harness_cfg,
+                      "timeout_seconds": config.timeout_harness,
+                      "model_timeout_seconds": config.timeout_model}
+            self.harness = harness_from_config(merged, self.build_provider)
+            self._apply_harness_timeouts(self.harness)
         self.store = store or Store(config.state_db)
         self.rules_text = load_rules(config.rules_dir)
+
+    def _wrap_providers(self):
+        self.build_provider = _UsageRecorder(self._bases["build"], self, "build")
+        self.critic_provider = _UsageRecorder(self._bases["critic"], self, "critic")
+        self.design_provider = _UsageRecorder(self._bases["design"], self, "design")
+        esc = self._bases.get("escalate")
+        self.escalation_provider = _UsageRecorder(esc, self, "build") if esc else None
+
+    def _apply_harness_timeouts(self, harness: Harness):
+        from .harnesses import BuiltinLoopHarness, CliHarness
+        if isinstance(harness, CliHarness):
+            harness.timeout = self.config.timeout_harness
+        if isinstance(harness, BuiltinLoopHarness):
+            if hasattr(harness, "command_timeout"):
+                harness.command_timeout = self.config.timeout_check
+            if hasattr(harness, "model_timeout"):
+                harness.model_timeout = self.config.timeout_model
+
+    def _record_usage(self, stage: str, completion):
+        run_id = self._active_run_id
+        if run_id is None or completion.usage is None:
+            return
+        usage = completion.usage
+        pin, pout = self.config.price_for(completion.model)
+        cost = None
+        if pin is not None and pout is not None:
+            cost = (usage.input_tokens / 1_000_000 * pin
+                    + usage.output_tokens / 1_000_000 * pout)
+        with self._usage_lock:
+            self.store.record_usage(run_id, stage, completion.model,
+                                    completion.family, usage.input_tokens,
+                                    usage.output_tokens, cost)
+
+    def clone(self) -> "Factory":
+        """A sibling factory for parallel execution: same config and
+        base providers, its own store connection (WAL makes concurrent
+        writers safe) and its own usage recorders. A builtin-loop
+        harness is re-created per clone so a provider swap during
+        escalation never leaks across items; other harnesses are
+        stateless per run and shared."""
+        new = object.__new__(Factory)
+        new.config = self.config
+        new._usage_lock = threading.Lock()
+        new._active_run_id = None
+        new._bases = self._bases
+        new._wrap_providers()
+        from .harnesses import BuiltinLoopHarness
+        if isinstance(self.harness, BuiltinLoopHarness):
+            clone_harness = BuiltinLoopHarness(new.build_provider,
+                                               max_steps=self.harness.max_steps)
+            for attr in ("command_timeout", "model_timeout"):
+                if hasattr(self.harness, attr):
+                    setattr(clone_harness, attr, getattr(self.harness, attr))
+            new.harness = clone_harness
+        else:
+            new.harness = self.harness
+        new.store = Store(self.config.state_db)
+        new.rules_text = self.rules_text
+        return new
 
     # ------------------------------------------------------------------
     # Scheduling
@@ -115,6 +236,58 @@ class Factory:
             else:
                 waves.append([item])
         return waves
+
+    def check_ratchet(self) -> None:
+        """The ratchet gate: if a baseline is recorded, the current
+        check-exception count must not exceed it."""
+        if (self.config.ratchet_exceptions_dir is None
+                or self.config.ratchet_baseline_file is None):
+            return
+        ok, count, baseline = Ratchet(self.config.ratchet_exceptions_dir,
+                                      self.config.ratchet_baseline_file).check()
+        if not ok:
+            raise RatchetError(
+                f"ratchet gate: {count} check exception(s) exceed the "
+                f"recorded baseline of {baseline}. The baseline can only "
+                "go down — fix or remove exceptions instead of raising it.")
+
+    def run_items(self, items: list[WorkItem], *,
+                  max_workers: int | None = None) -> list[RunOutcome]:
+        """Run items wave by wave. Items inside a wave run
+        CONCURRENTLY (bounded by max_workers); waves themselves are
+        sequential, so conflicting items never overlap in time."""
+        self.check_ratchet()
+        workers = max_workers or self.config.max_workers
+        outcomes: list[RunOutcome] = []
+        for wave in self.plan_waves(items):
+            if len(wave) == 1 or workers <= 1:
+                outcomes.extend(self.run_item(it) for it in wave)
+                continue
+            results: dict[int, RunOutcome] = {}
+            with ThreadPoolExecutor(max_workers=min(workers, len(wave))) as ex:
+                futs = {ex.submit(self._run_item_isolated, it): i
+                        for i, it in enumerate(wave)}
+                for fut in as_completed(futs):
+                    results[futs[fut]] = fut.result()
+            outcomes.extend(results[i] for i in range(len(wave)))
+        return outcomes
+
+    def _run_item_isolated(self, item: WorkItem) -> RunOutcome:
+        clone = self.clone()
+        try:
+            return clone.run_item(item)
+        except Exception as exc:  # keep state complete; report, don't crash the wave
+            detail = f"{type(exc).__name__}: {exc}"
+            try:
+                clone.store.upsert_item(item.id, item.title, item.source_path, item.areas)
+                rid = clone.store.start_run(item.id, clone.harness.name,
+                                            clone.build_provider.family,
+                                            clone.critic_provider.family)
+                clone.store.set_item_status(item.id, "failed")
+                clone.store.finish_run(rid, "failed", None)
+                return RunOutcome(rid, item.id, "failed", 0, None, None, detail)
+            except Exception:
+                return RunOutcome(0, item.id, "failed", 0, None, None, detail)
 
     # ------------------------------------------------------------------
     # One item through the pipeline
@@ -137,9 +310,11 @@ class Factory:
 
         workspace, branch, cleanup = self._make_workspace(item, run_id, log)
         outcome: RunOutcome | None = None
+        self._active_run_id = run_id
         try:
             outcome = self._pipeline(item, run_id, workspace, branch, log)
         finally:
+            self._active_run_id = None
             if cleanup:
                 cleanup(kept=(outcome is not None and outcome.verdict == "kept"))
         return outcome
@@ -150,6 +325,18 @@ class Factory:
         max_attempts = item.max_attempts or cfg.max_attempts
         same_failure_limit = item.same_failure_limit or cfg.same_failure_limit
 
+        # Design stage (when required): the design model writes
+        # design.md into the workspace before any build attempt. The
+        # critic reviews this artifact along with the change.
+        design_text = ""
+        if cfg.design_required:
+            try:
+                design_text = self._design_stage(item, workspace, log)
+            except ModelError as exc:
+                return self._finish(run_id, item, "failed", 0, log,
+                                    f"design stage failed: {exc}",
+                                    workspace=workspace)
+
         # Baseline for the must-not-get-worse measure.
         baseline = None
         if item.measure:
@@ -159,6 +346,8 @@ class Factory:
         feedback = ""
         last_signature = ""
         same_failures = 0
+        consecutive_failures = 0
+        escalated = False
         attempts = 0
         final: RunOutcome | None = None
 
@@ -168,7 +357,7 @@ class Factory:
             log.event("build", "start", {"attempt": attempt, "harness": self.harness.name})
             task = HarnessTask(
                 workspace=workspace,
-                prompt=self._build_prompt(item),
+                prompt=self._build_prompt(item, design_text),
                 spec_text=item.spec_text,
                 rules_text=self.rules_text,
                 feedback=feedback,
@@ -199,10 +388,13 @@ class Factory:
                                          f"circuit breaker: same failure {same_failures} times in a row",
                                          workspace=workspace)
                     break
+                consecutive_failures += 1
+                escalated = self._maybe_escalate(log, consecutive_failures, escalated)
                 continue
 
             # Acceptance checks — the factory runs them itself.
-            check = run_check(CheckSpec.from_string("acceptance", item.acceptance), workspace)
+            check = run_check(CheckSpec.from_string("acceptance", item.acceptance,
+                                                    timeout=cfg.timeout_check), workspace)
             self.store.record_check(run_id, check.name, check.exit_code,
                                     check.checked_count, check.passed, check.reason)
             log.event("checks", "acceptance",
@@ -219,7 +411,10 @@ class Factory:
                                          f"{same_failures} times in a row ({check.reason})",
                                          workspace=workspace)
                     break
+                consecutive_failures += 1
+                escalated = self._maybe_escalate(log, consecutive_failures, escalated)
                 continue
+            consecutive_failures = 0
 
             # Revert test: put the fix back out, keep the tests. If the
             # acceptance check still passes, the tests prove nothing.
@@ -244,7 +439,7 @@ class Factory:
                     break
 
             # Critic — a different model family from the builder.
-            findings = self._critic_review(item, workspace, log)
+            findings = self._critic_review(item, workspace, log, design_text)
             blocking = [f for f in findings if f.severity == "blocking"]
             if blocking:
                 final = self._finish(run_id, item, "rejected", attempts, log,
@@ -255,6 +450,10 @@ class Factory:
 
             # Keep: commit on a branch in the target repo (git mode).
             kept_branch = self._keep(item, run_id, workspace, branch, log)
+            # Post-keep verification: re-measure the signal on the
+            # kept change. A regression becomes a new work item.
+            if cfg.post_keep_enabled and item.measure and baseline is not None:
+                self._post_keep_verify(item, run_id, workspace, log, baseline)
             final = self._finish(run_id, item, "kept", attempts, log,
                                  "all gates passed", workspace=workspace, branch=kept_branch)
             break
@@ -270,6 +469,129 @@ class Factory:
         if signature and signature == last:
             return count + 1, True
         return 1, False
+
+    # ------------------------------------------------------------------
+    # Design / escalation / post-keep stages
+    # ------------------------------------------------------------------
+    def _design_stage(self, item: WorkItem, workspace: Path, log: "_RunLog") -> str:
+        """The design provider writes design.md into the workspace:
+        approach, files touched, risks. Returns the design text."""
+        prompt = (
+            "You are the design stage of a software factory. Before any "
+            "code is written, produce a short design for this work item "
+            "as markdown with exactly these sections:\n"
+            "## Approach\n## Files touched\n## Risks\n\n"
+            f"## Spec\n{item.spec_text}\n"
+        )
+        if self.rules_text:
+            prompt += f"\n{self.rules_text}\n"
+        completion = self.design_provider.complete(
+            [Message("user", prompt)], timeout=self.config.timeout_model)
+        text = completion.text.strip()
+        if not text:
+            raise ModelError("design stage returned an empty design")
+        (workspace / "design.md").write_text(text + "\n", encoding="utf-8")
+        log.event("design", "done", {"model": completion.model,
+                                     "family": completion.family,
+                                     "chars": len(text)})
+        return text
+
+    def _maybe_escalate(self, log: "_RunLog", consecutive_failures: int,
+                        already: bool) -> bool:
+        """After `escalation.after_failures` consecutive failed
+        attempts, swap the builtin loop's model for the configured
+        escalation model. Returns True once escalation has been
+        handled (applied or deliberately skipped)."""
+        threshold = self.config.escalate_after_failures
+        if already or threshold is None or self.escalation_provider is None:
+            return already
+        if consecutive_failures < threshold:
+            return already
+        from .harnesses import BuiltinLoopHarness
+        if isinstance(self.harness, BuiltinLoopHarness):
+            old = self.harness.provider
+            self.harness.provider = self.escalation_provider
+            log.event("build", "escalated",
+                      {"after_failures": consecutive_failures,
+                       "from_model": getattr(old, "model", "?"),
+                       "from_family": getattr(old, "family", "?"),
+                       "to_model": self.escalation_provider.model,
+                       "to_family": self.escalation_provider.family})
+        else:
+            log.event("build", "escalation-skipped",
+                      {"after_failures": consecutive_failures,
+                       "reason": f"harness {self.harness.name!r} does not take "
+                                 "its model from the factory"})
+        return True
+
+    def _post_keep_verify(self, item: WorkItem, run_id: int, workspace: Path,
+                          log: "_RunLog", baseline: float):
+        """Re-run the item's measure on the kept change. Records
+        improved / held / regressed; a regression files a follow-up
+        draft work item — 'if the problem comes back, it becomes a
+        new work item.'"""
+        if self.config.post_keep_delay_seconds:
+            time.sleep(self.config.post_keep_delay_seconds)
+        value = self._run_measure(item, workspace)
+        if value is None:
+            outcome = "unknown"
+        elif item.measure.is_worse(baseline, value):
+            outcome = "regressed"
+        elif value != baseline:
+            outcome = "improved"
+        else:
+            outcome = "held"
+        log.event("postkeep", "verify",
+                  {"measure": item.measure.name, "baseline": baseline,
+                   "value": value, "outcome": outcome})
+        if outcome == "regressed":
+            self._file_followup(item, run_id, log, baseline, value)
+
+    def _file_followup(self, item: WorkItem, run_id: int, log: "_RunLog",
+                       baseline: float, value: float | None):
+        import yaml as _yaml
+        fid = f"followup-{item.id}-{run_id}"
+        title = f"Follow-up: {item.title} — measure regressed after keep"
+        specs_dir = (self.config.source.parent / "specs") if self.config.source \
+            else self.config.reports_dir
+        specs_dir.mkdir(parents=True, exist_ok=True)
+        path = specs_dir / f"{fid}.md"
+        fm = _yaml.safe_dump({
+            "id": fid,
+            "title": title,
+            "areas": item.areas,
+            "acceptance": item.acceptance,
+            "test_paths": item.test_paths,
+        }, sort_keys=False)
+        body = f"""# {title}
+
+## What the change does
+
+Run {run_id} of item {item.id} was kept, but post-keep verification
+found the measure '{item.measure.name}' regressed:
+baseline {baseline} -> {value} after the keep. Investigate why the
+kept change made the signal worse and fix the regression.
+
+## How we will know it works
+
+The measure '{item.measure.name}' returns to at least its baseline
+value ({baseline}) with the fix in place, and the item's acceptance
+check still passes.
+
+## What it must not break
+
+The behavior delivered by item {item.id} (run {run_id}) must keep
+working; its acceptance check is this item's acceptance check.
+
+TODO (human): review this auto-filed draft before running it.
+"""
+        path.write_text(f"---\n{fm}---\n\n{body}", encoding="utf-8")
+        # Registered as a draft with NO spec path: `osf run` skips
+        # items without a spec path, so a draft never auto-runs. A
+        # human points `osf add` at the file to promote it.
+        self.store.upsert_item(fid, title, None, item.areas)
+        self.store.set_item_status(fid, "draft-followup")
+        log.event("postkeep", "followup-filed", {"id": fid, "path": str(path)})
 
     # ------------------------------------------------------------------
     # Stages
@@ -302,7 +624,7 @@ class Factory:
         log.event("workspace", "copy", {"path": str(ws)})
         return ws, None, None  # copy mode keeps its workspace on 'kept'
 
-    def _build_prompt(self, item: WorkItem) -> str:
+    def _build_prompt(self, item: WorkItem, design_text: str = "") -> str:
         parts = [
             f"# Work item: {item.title} ({item.id})",
             "",
@@ -311,6 +633,9 @@ class Factory:
             f"Declared touch areas: {', '.join(item.areas)}",
             f"Acceptance check (the factory runs this itself): {item.acceptance}",
         ]
+        if design_text:
+            parts += ["", "## Design (from the design stage; design.md in the workspace)",
+                      "", design_text]
         if self.rules_text:
             parts += ["", self.rules_text]
         return "\n".join(parts)
@@ -319,7 +644,7 @@ class Factory:
         from .checks import run_command
         import shlex
         code, out = run_command(shlex.split(item.measure.command), workspace,
-                                timeout=600.0)
+                                timeout=self.config.timeout_check)
         if code != 0:
             return None
         return item.measure.extract(out)
@@ -386,7 +711,8 @@ class Factory:
                 elif p.is_file():
                     p.unlink()
         try:
-            check = run_check(CheckSpec.from_string("revert-test", item.acceptance),
+            check = run_check(CheckSpec.from_string("revert-test", item.acceptance,
+                                                    timeout=self.config.timeout_check),
                               workspace)
         finally:
             for rel, content in saved.items():
@@ -407,7 +733,8 @@ class Factory:
                    "proven": not check.passed})
         return not check.passed
 
-    def _critic_review(self, item: WorkItem, workspace: Path, log: "_RunLog") -> list[Finding]:
+    def _critic_review(self, item: WorkItem, workspace: Path, log: "_RunLog",
+                       design_text: str = "") -> list[Finding]:
         diff = self._diff_for_critic(workspace)
         prompt = (
             "You are the critic in a software factory. You run on a different "
@@ -418,6 +745,9 @@ class Factory:
             "no test that would catch it breaking. Everything else is advisory.\n\n"
             f"## Spec\n{item.spec_text}\n\n## Change (diff / new files)\n{diff}\n"
         )
+        if design_text:
+            prompt += (f"\n## Design (written before the build; check the "
+                       f"change against it)\n{design_text}\n")
         if self.rules_text:
             prompt += f"\n{self.rules_text}\n"
         completion = self.critic_provider.complete([Message("user", prompt)])

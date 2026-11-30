@@ -55,6 +55,25 @@ def render_report(store: Store, run_id: int, item: WorkItem,
             )
     else:
         lines.append("(no checks ran)")
+    usage_rows = store.run_usage(run_id)
+    if usage_rows:
+        totals = store.usage_totals(run_id)
+        lines += ["", "## Usage & cost", "",
+                  "| Stage | Model | Family | Input tokens | Output tokens | Cost (USD) |",
+                  "| --- | --- | --- | --- | --- | --- |"]
+        for u in usage_rows:
+            cost = f"{u['cost_usd']:.4f}" if u["cost_usd"] is not None else "unknown"
+            lines.append(
+                f"| {u['stage']} | {u['model']} | {u['family']} | "
+                f"{u['input_tokens']} | {u['output_tokens']} | {cost} |"
+            )
+        total_cost = (f"${totals['cost_usd']:.4f}" if totals["cost_usd"] is not None
+                      else "unknown (not every model has a configured price)")
+        lines.append("")
+        lines.append(
+            f"**Totals:** {totals['input_tokens']} input + "
+            f"{totals['output_tokens']} output tokens across "
+            f"{totals['calls']} model call(s); estimated cost: {total_cost}.")
     proposed = [e["detail"].get("rule") for e in events
                 if e["stage"] == "rules" and e["kind"] == "proposed"]
     proposed = [p for p in proposed if p]
