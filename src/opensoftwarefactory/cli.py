@@ -3,7 +3,14 @@
     osf init                      scaffold factory.yaml, rules/, specs/
     osf add <spec.md>             validate + register a work item
     osf run [--item ID]           run pending items through the factory
-                                  (conflict-free waves run in parallel)
+                                  (conflict-free waves run in parallel;
+                                  --dry-run walks it with scripted stand-ins)
+    osf doctor                    environment check: the first command
+                                  a new user should run
+    osf draft "<description>"     the build model drafts a spec for editing
+    osf fixture record|check|gap|ungap|baseline
+                                  behavior fixtures: record / replay /
+                                  known-gaps list
     osf status                    items and runs from the state DB
     osf report <run-id>           print a run's report (incl. usage & cost)
     osf resume                    re-run items whose runs were interrupted
@@ -30,6 +37,12 @@ with a stable `kind` and `exit_code`; the CLI renders them as
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -47,7 +60,45 @@ from .store import Store
 def _load_factory(args):
     from .factory import Factory
     config = load_config(args.config)
-    return Factory(config), config
+    return Factory(config, dry_run=bool(getattr(args, "dry_run", False))), config
+
+
+EXAMPLE_SPEC = """\
+---
+# EXAMPLE — a template, not a runnable spec. Copy it, rename the
+# file, and fill in the two TODO fields below. Until then `osf add`
+# refuses it, and the refusal lists exactly what is missing — that
+# error is the fastest way to learn the format.
+id: example-001
+title: Example — rename me and write a real title
+# TODO: the files/areas this item touches, e.g. [src/login.py, tests/]
+# areas: [...]
+# TODO: the check command the factory runs itself, e.g.
+# acceptance: python -m pytest tests/test_login.py -q
+# Optional fields: test_paths, depends_on, canary, budget_tokens,
+# budget_cost_usd, fixture, human_only, measure, max_attempts.
+---
+
+# Example — rename me and write a real title
+
+## What the change does
+
+Describe the change itself: what exists today, what should exist
+after, and the smallest scope that gets there. Be concrete enough
+that a reviewer who has never seen the code can judge the result.
+
+## How we will know it works
+
+Name the evidence: the acceptance check above must pass, and say
+what it proves. If the check would also pass without the change,
+it proves nothing — the factory's revert test will catch that.
+
+## What it must not break
+
+List the behavior that must survive: neighbouring features, public
+interfaces, performance or compatibility promises. The critic reads
+this section when it reviews the change.
+"""
 
 
 def cmd_init(args) -> int:
@@ -68,7 +119,13 @@ def cmd_init(args) -> int:
             "learns something, its report proposes a new rule;\npromote the "
             "good ones into this directory.\n", encoding="utf-8")
         print(f"wrote {rule}")
-    print("Next: write a spec in specs/ (three required sections), then `osf add specs/<file>.md`")
+    example = root / "specs" / "EXAMPLE.md"
+    if not example.exists():
+        example.write_text(EXAMPLE_SPEC, encoding="utf-8")
+        print(f"wrote {example} (a spec template — copy it and fill in the TODOs)")
+    print("Next: run `osf doctor` to check this machine, copy specs/EXAMPLE.md "
+          "into a real spec, then `osf add specs/<file>.md`. "
+          "Watch runs with `osf track` or the board: `osf board`.")
     return 0
 
 
@@ -114,6 +171,10 @@ def _apply_decisions(store, items):
 
 def _run_items(args, only_ids: list[str] | None) -> int:
     factory, config = _load_factory(args)
+    if getattr(args, "dry_run", False):
+        print("dry run: scripted harness + providers, copy-only workspaces — "
+              "no branches, no PRs, no notifications, no memories; "
+              "runs are marked dry_run in the state DB")
     store = factory.store
     items = []
     for row in store.list_items():
@@ -298,7 +359,8 @@ def cmd_track(args) -> int:
               f"{'status':<12} {'dur':>6}  cost")
         for r in rows:
             agent = r["harness"] + (f"/{r['model']}" if r["model"] else "")
-            print(f"{r['run_id']:>4}  {r['item_id']:<18} {agent:<26} "
+            item_label = r['item_id'] + (" (dry)" if r.get("dry_run") else "")
+            print(f"{r['run_id']:>4}  {item_label:<18} {agent:<26} "
                   f"{r['stage']:<10} {r['status']:<12} "
                   f"{_fmt_duration(r['duration_seconds']):>6}  "
                   f"{_fmt_cost(r['cost_usd'])}")
@@ -462,7 +524,7 @@ def cmd_ratchet(args) -> int:
     return 0 if ok else 1
 
 
-def cmd_harnesses(args) -> int:
+def _harness_rows():
     rows = [
         ("builtin", True, "built-in agent loop over the configured build model"),
         ("scripted", True, "deterministic writes for tests/demos (config: harness.writes)"),
@@ -473,7 +535,11 @@ def cmd_harnesses(args) -> int:
         ok, reason = h.available()
         rows.append((h.name, ok, "ready" if ok else reason))
     rows.append(("shell", True, "any CLI agent via harness.command template"))
-    for name, ok, note in rows:
+    return rows
+
+
+def cmd_harnesses(args) -> int:
+    for name, ok, note in _harness_rows():
         print(f"{name:<12} {'available' if ok else 'MISSING  '}  {note}")
     return 0
 
@@ -493,6 +559,243 @@ def cmd_models(args) -> int:
         except Exception as exc:
             print(f"{stage:<9} (unconfigured: {exc})")
     return 0
+
+
+# Default key env per provider kind — mirrors models.provider_from_config.
+_KEY_ENV_DEFAULTS = {
+    "openai-compatible": "OPENAI_API_KEY", "openai": "OPENAI_API_KEY",
+    "ollama": "OPENAI_API_KEY", "groq": "OPENAI_API_KEY",
+    "together": "OPENAI_API_KEY", "mistral": "OPENAI_API_KEY",
+    "cohere": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY",
+    "gemini": "GEMINI_API_KEY", "google": "GEMINI_API_KEY",
+    "azure": "AZURE_OPENAI_API_KEY", "azure-openai": "AZURE_OPENAI_API_KEY",
+}
+
+
+def cmd_doctor(args) -> int:
+    """Environment check (v0.4): the first thing a new user runs.
+    Plain report, no fixes applied. FAIL = a run would fail; warn =
+    an optional capability is missing."""
+    from .factory import is_git_repo
+
+    rows: list[tuple[str, str, str]] = []
+    rows.append(("ok", "osf", f"version {__version__} · python {sys.version.split()[0]}"))
+
+    config = None
+    try:
+        config = load_config(args.config)
+        rows.append(("ok", "config", f"{args.config} is valid"))
+    except OSFError as exc:
+        rows.append(("FAIL", "config", str(exc).replace("\n", " ")[:220]))
+
+    if shutil.which("git"):
+        try:
+            ver = subprocess.run(["git", "--version"], capture_output=True,
+                                 text=True, timeout=10).stdout.strip()
+        except Exception:
+            ver = "git (version unknown)"
+        rows.append(("ok", "git", ver or "git"))
+    else:
+        rows.append(("FAIL", "git",
+                     "not on PATH — workspaces and worktrees need git"))
+
+    if shutil.which("gh"):
+        rows.append(("ok", "gh", "present — github intake and the PR stage can work"))
+    else:
+        rows.append(("warn", "gh",
+                     "not on PATH — only needed for `osf intake github` and the pr stage"))
+
+    if config is not None:
+        if config.repo.is_dir():
+            if is_git_repo(config.repo):
+                rows.append(("ok", "repo", f"{config.repo} (git — worktree mode)"))
+            else:
+                rows.append(("warn", "repo",
+                             f"{config.repo} is not a git repo — copy mode "
+                             "(no branches, no PRs)"))
+        else:
+            rows.append(("FAIL", "repo", f"{config.repo} does not exist"))
+
+        parent = config.state_db.parent
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+            probe = parent / ".osf-doctor-probe"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            rows.append(("ok", "state db", f"{config.state_db} — directory writable"))
+        except OSError as exc:
+            rows.append(("FAIL", "state db", f"{config.state_db} — not writable: {exc}"))
+
+        harness_name = str((config.harness_cfg or {}).get("name", "builtin"))
+        harness_map = {name: (ok, note) for name, ok, note in _harness_rows()}
+        if harness_name in harness_map:
+            ok, note = harness_map[harness_name]
+            rows.append(("ok" if ok else "FAIL", "harness", f"{harness_name}: {note}"))
+        else:
+            rows.append(("warn", "harness", f"{harness_name}: not a known harness name"))
+
+        stages = ["build", "critic"]
+        for optional in ("design", "escalate"):
+            if config.models_cfg.get(optional):
+                stages.append(optional)
+        for stage in stages:
+            scfg = config.stage_model_cfg(stage)
+            kind = str(scfg.get("provider", "openai-compatible")).lower()
+            model = scfg.get("model", "")
+            if kind == "scripted":
+                rows.append(("ok", f"models.{stage}",
+                             f"scripted provider — no key needed (model {model})"))
+                continue
+            base_url = str(scfg.get("base_url") or "")
+            is_local = kind == "ollama" or any(
+                h in base_url for h in ("localhost", "127.0.0.1", "0.0.0.0"))
+            if is_local:
+                rows.append(("ok", f"models.{stage}",
+                             f"{kind} {model} — local endpoint, no key needed"))
+                continue
+            env_name = scfg.get("api_key_env") or _KEY_ENV_DEFAULTS.get(
+                kind, "OPENAI_API_KEY")
+            if os.environ.get(env_name):
+                rows.append(("ok", f"models.{stage}",
+                             f"{kind} {model} — {env_name} is set"))
+            else:
+                rows.append(("FAIL", f"models.{stage}",
+                             f"{kind} {model} — set the {env_name} environment "
+                             "variable; runs fail until it is set"))
+
+        if config.rules_dir and config.rules_dir.is_dir():
+            count = len(list(config.rules_dir.glob("*.md")))
+            rows.append(("ok", "rules", f"{config.rules_dir} ({count} rule file(s))"))
+        else:
+            rows.append(("warn", "rules",
+                         "no rules directory — runs proceed without project rules"))
+
+    for level, check, detail in rows:
+        print(f"[{level:<4}] {check:<14} {detail}")
+    fails = sum(1 for r in rows if r[0] == "FAIL")
+    warns = sum(1 for r in rows if r[0] == "warn")
+    print(f"doctor: {fails} problem(s) to fix, {warns} warning(s)")
+    if fails:
+        print("fix the FAIL lines before `osf run` — each one names what to set")
+    else:
+        print("this machine can run the factory (warnings are optional capabilities)")
+    return 1 if fails else 0
+
+
+_DRAFT_PROMPT = """\
+You are drafting a work-item spec for a software factory. A human
+will edit this draft before anything runs. Write the spec as
+markdown with YAML front matter, exactly in this shape:
+
+---
+id: {item_id}
+title: <short title>
+areas: [<files or directories the change touches>]
+acceptance: <a single shell command the factory can run to verify>
+---
+
+# <short title>
+
+## What the change does
+<what exists today, what should exist after, smallest scope>
+
+## How we will know it works
+<the evidence: what the acceptance check proves>
+
+## What it must not break
+<behavior that must survive>
+
+Where you cannot know a fact (a real file path, the true test
+command), make your best concrete guess and prefix that line with
+"TODO (human):" inside the relevant section — never invent a
+plausible-looking path without marking it.
+
+The change to draft:
+{description}
+"""
+
+
+def cmd_draft(args) -> int:
+    """`osf draft` (v0.4): the build-stage model drafts a spec from
+    a plain description — the article's 'specs start out spoken'.
+    The draft is a starting point for editing; the spec gate still
+    judges it at `osf add` time."""
+    from .items import parse_spec
+    from .models import Message, provider_from_config
+
+    config = load_config(args.config)
+    provider = provider_from_config(config.stage_model_cfg("build"))
+    item_id = args.id or (re.sub(r"[^a-z0-9]+", "-", args.description.lower())
+                          .strip("-")[:40] or "draft-item")
+    prompt = _DRAFT_PROMPT.format(item_id=item_id, description=args.description)
+    completion = provider.complete([Message("user", prompt)],
+                                   timeout=config.timeout_model)
+    text = completion.text.strip()
+    if not text:
+        print("error (provider): the model returned an empty draft", file=sys.stderr)
+        return 3
+    out = Path(args.out) if args.out else Path("specs") / f"{item_id}.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text + "\n", encoding="utf-8")
+    print(f"draft spec written to {out} (model: {completion.model})")
+    try:
+        item = parse_spec(text, source_path=str(out))
+        print(f"it already passes the spec gate as item '{item.id}' — "
+              "still read and edit it before `osf add`")
+    except SpecError as exc:
+        print(f"it does not pass the spec gate yet (expected for a draft): {exc}")
+    print(f"next: edit {out}, then `osf add {out}`")
+    return 0
+
+
+def cmd_fixture(args) -> int:
+    """Behavior fixtures (v0.4): record / check / gap / ungap /
+    baseline. See fixtures.py for the honesty rules."""
+    from .fixtures import (add_gap, check_fixture, record_fixture,
+                           remove_gap, set_gaps_baseline)
+
+    if args.fixture_command == "record":
+        raw = json.loads(Path(args.inputs).read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            print("error (fixture): the inputs file must be a JSON list",
+                  file=sys.stderr)
+            return 1
+        cases: list[tuple[str, str]] = []
+        for i, entry in enumerate(raw):
+            if isinstance(entry, dict):
+                cases.append((str(entry.get("name") or f"case-{i + 1}"),
+                              str(entry.get("input", ""))))
+            else:
+                cases.append((f"case-{i + 1}", str(entry)))
+        fixture = record_fixture(args.file, shlex.split(args.command), cases,
+                                 cwd=args.cwd or ".")
+        print(f"recorded {len(fixture['cases'])} case(s) -> {args.file}")
+        print(f"  command: {' '.join(fixture['command'])}")
+        print(f"  sha256: {fixture['sha256'][:16]}… (hand-edits are detectable)")
+        return 0
+    if args.fixture_command == "check":
+        result = check_fixture(args.file, cwd=args.cwd or ".")
+        if result.output:
+            print(result.output)
+        print(f"fixture check: {'PASS' if result.passed else 'FAIL'} — "
+              f"{result.reason} (checked {result.checked_count} case(s))")
+        return 0 if result.passed else 1
+    if args.fixture_command == "gap":
+        fixture = add_gap(args.file, args.case)
+        print(f"case {args.case!r} is now a known gap "
+              f"({len(fixture['known_gaps'])} total) in {args.file}")
+        return 0
+    if args.fixture_command == "ungap":
+        fixture = remove_gap(args.file, args.case)
+        print(f"case {args.case!r} removed from known gaps "
+              f"({len(fixture['known_gaps'])} remain) in {args.file}")
+        return 0
+    if args.fixture_command == "baseline":
+        fixture = set_gaps_baseline(args.file)
+        print(f"gaps baseline recorded: {fixture['gaps_baseline']} known gap(s) "
+              f"in {args.file} — from here the list may only shrink")
+        return 0
+    return 2
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -516,6 +819,10 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("run", help="run pending items through the factory")
     p.add_argument("--item", help="run only this item id")
+    p.add_argument("--dry-run", action="store_true",
+                   help="walk the pipeline with the scripted harness: no real "
+                        "models, no branches/PRs/notifications/memories; "
+                        "runs are marked dry_run in the state DB")
     p.set_defaults(fn=cmd_run)
 
     p = sub.add_parser("status", help="items and runs from the state DB")
@@ -575,6 +882,37 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("models", help="show configured stage models and families")
     p.set_defaults(fn=cmd_models)
+
+    p = sub.add_parser("doctor", help="environment check (git, gh, harnesses, keys, DB)")
+    p.set_defaults(fn=cmd_doctor)
+
+    p = sub.add_parser("draft", help="draft a spec from a plain description (build model)")
+    p.add_argument("description")
+    p.add_argument("--id", help="work-item id for the draft (default: from the description)")
+    p.add_argument("--out", help="output path (default: specs/<id>.md)")
+    p.set_defaults(fn=cmd_draft)
+
+    p = sub.add_parser("fixture", help="behavior fixtures: record / replay / known gaps")
+    fsub = p.add_subparsers(dest="fixture_command", required=True)
+    fp = fsub.add_parser("record", help="run the behavior command over inputs, store the golden file")
+    fp.add_argument("file")
+    fp.add_argument("--command", required=True,
+                    help="behavior command; receives each input on stdin")
+    fp.add_argument("--inputs", required=True,
+                    help='JSON list of {"name","input"} objects (or plain strings)')
+    fp.add_argument("--cwd", help="directory to run the command in (default: .)")
+    fp = fsub.add_parser("check", help="replay a fixture against the current code")
+    fp.add_argument("file")
+    fp.add_argument("--cwd", help="directory to run the command in (default: .)")
+    fp = fsub.add_parser("gap", help="mark a case as a known gap (sanctioned edit, re-hashes)")
+    fp.add_argument("file")
+    fp.add_argument("case")
+    fp = fsub.add_parser("ungap", help="remove a case from the known-gaps list")
+    fp.add_argument("file")
+    fp.add_argument("case")
+    fp = fsub.add_parser("baseline", help="record the current gaps count as the shrink-only baseline")
+    fp.add_argument("file")
+    p.set_defaults(fn=cmd_fixture)
 
     args = parser.parse_args(argv)
     try:
