@@ -1,0 +1,414 @@
+"""Episodic memory: one record per finished run, briefs for new
+runs, and rule proposals distilled from repeated failures.
+
+The store (``opensoftwarefactory.store.Store``) owns persistence:
+one ``memories`` row per finished run. This module owns the
+*derivation* — turning a run's recorded events, check results,
+critic findings, measures and usage into that row — and the two
+read paths built on top of the rows:
+
+- ``build_memory_brief`` ranks past runs for a new work item and
+  formats them as evidence for the builder's context. A brief is
+  evidence, not instructions: it says what happened before, never
+  what to do now.
+- ``maybe_write_proposal`` turns a failure signature seen in at
+  least ``threshold`` finished runs into a *draft* rule file. The
+  draft lands in ``rules/proposals/`` on purpose:
+  ``rules.load_rules`` only globs ``rules/*.md`` non-recursively,
+  so proposals are never auto-loaded. A human edits a proposal and
+  moves it into ``rules/`` to adopt it; the factory never applies
+  proposals itself.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections import Counter
+from pathlib import Path
+
+from .items import areas_overlap
+
+__all__ = [
+    "spec_gist",
+    "failure_signatures_for",
+    "collect_memory_record",
+    "record_run_memory",
+    "build_memory_brief",
+    "proposal_filename",
+    "maybe_write_proposal",
+    "digest",
+]
+
+_WHAT_SECTION = "What the change does"
+
+_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "this", "that", "from", "into",
+    "must", "will", "when", "then", "than", "should", "would",
+    "could", "change", "changes", "using", "used", "make", "makes",
+})
+
+_TOKEN_RE = re.compile(r"[a-z0-9]{4,}")
+
+
+def _keywords(text: str) -> set[str]:
+    return {tok for tok in _TOKEN_RE.findall((text or "").lower())
+            if tok not in _STOPWORDS}
+
+
+# ----------------------------------------------------------------------
+# Derivation
+# ----------------------------------------------------------------------
+
+def spec_gist(item) -> str:
+    """A short gist of a work item: its title plus the first ~3
+    non-empty lines of the 'What the change does' section, joined
+    and truncated to at most 300 characters."""
+    section = ""
+    sections = getattr(item, "sections", None) or {}
+    if isinstance(sections, dict):
+        section = sections.get(_WHAT_SECTION, "") or ""
+    lines = [line.strip() for line in section.splitlines() if line.strip()]
+    parts = []
+    title = (getattr(item, "title", "") or "").strip()
+    if title:
+        parts.append(title)
+    parts.extend(lines[:3])
+    return " ".join(parts)[:300]
+
+
+def failure_signatures_for(store, run_id) -> list[str]:
+    """Failure signatures for a run, derived ONLY from recorded
+    facts, in deterministic order, de-duplicated.
+
+    - Each failed check row (``run_checks`` with ``passed == 0``)
+      contributes ``check:{name}:{reason}``, falling back to
+      ``check:{name}:exit {exit_code}`` when no reason was recorded.
+      Note the 'revert-test' row follows the same rule: its
+      ``passed == 0`` means that check failed.
+    - Each failed build (a ``build/done`` event with
+      ``detail.success == False``) contributes
+      ``harness:{summary[:80]}``.
+
+    These signatures are deliberately coarser than the circuit
+    breaker's: they use the check name plus the recorded reason —
+    check output is not persisted, so no output digest is possible
+    here — and the harness summary truncated to 80 characters.
+    """
+    signatures: list[str] = []
+    seen: set[str] = set()
+
+    def add(sig: str):
+        if sig not in seen:
+            seen.add(sig)
+            signatures.append(sig)
+
+    for row in store.run_checks(run_id):
+        if row.get("passed") == 0:
+            reason = row.get("reason") or ""
+            detail = reason if str(reason).strip() else f"exit {row.get('exit_code')}"
+            add(f"check:{row.get('name')}:{detail}")
+
+    for event in store.run_events(run_id):
+        if event.get("stage") == "build" and event.get("kind") == "done":
+            detail = event.get("detail") or {}
+            if detail.get("success") is False:
+                summary = str(detail.get("summary") or "")
+                add(f"harness:{summary[:80]}")
+
+    return signatures
+
+
+def _last_event(events, stage, kind):
+    found = None
+    for event in events:
+        if event.get("stage") == stage and event.get("kind") == kind:
+            found = event
+    return found
+
+
+def _first_event(events, stage, kind):
+    for event in events:
+        if event.get("stage") == stage and event.get("kind") == kind:
+            return event
+    return None
+
+
+def collect_memory_record(store, run_id, item, verdict, *,
+                          harness, model, family) -> dict:
+    """Build the ``record_memory`` dict for a finished run from
+    what the store recorded about it. Purely a read: nothing is
+    written."""
+    run = store.get_run(run_id) or {}
+    events = store.run_events(run_id)
+
+    # Critic blocking messages from the LAST critic/review event.
+    critic_blocking: list[str] = []
+    last_review = _last_event(events, "critic", "review")
+    if last_review is not None:
+        findings = (last_review.get("detail") or {}).get("findings") or []
+        for finding in findings:
+            if str(finding.get("severity", "")).lower() == "blocking":
+                critic_blocking.append(str(finding.get("message", "")))
+
+    # Measures: baseline, then after — falling back to the
+    # post-keep verification value, then to the baseline itself.
+    measure_before = None
+    baseline_event = _first_event(events, "measure", "baseline")
+    if baseline_event is not None:
+        measure_before = (baseline_event.get("detail") or {}).get("value")
+
+    measure_after = None
+    after_event = _last_event(events, "measure", "after")
+    if after_event is not None:
+        measure_after = (after_event.get("detail") or {}).get("value")
+    else:
+        verify_event = _last_event(events, "postkeep", "verify")
+        if verify_event is not None:
+            measure_after = (verify_event.get("detail") or {}).get("value")
+        else:
+            measure_after = measure_before
+
+    started_at = run.get("started_at")
+    finished_at = run.get("finished_at")
+    duration = None
+    if started_at is not None and finished_at is not None:
+        duration = float(finished_at) - float(started_at)
+
+    totals = store.usage_totals(run_id)
+
+    return {
+        "run_id": run_id,
+        "item_id": item.id,
+        "title": item.title,
+        "areas": list(item.areas),
+        "spec_gist": spec_gist(item),
+        "harness": harness,
+        "model": model,
+        "family": family,
+        "verdict": verdict,
+        "failure_signatures": failure_signatures_for(store, run_id),
+        "critic_blocking": critic_blocking,
+        "measure_before": measure_before,
+        "measure_after": measure_after,
+        "attempts": int(run.get("attempts") or 0),
+        "duration_seconds": duration,
+        "input_tokens": int(totals.get("input_tokens") or 0),
+        "output_tokens": int(totals.get("output_tokens") or 0),
+    }
+
+
+def record_run_memory(store, run_id, item, verdict, *,
+                      harness, model, family) -> int:
+    """Collect a run's memory record and persist it; returns the
+    new memory id."""
+    record = collect_memory_record(
+        store, run_id, item, verdict,
+        harness=harness, model=model, family=family)
+    return store.record_memory(record)
+
+
+# ----------------------------------------------------------------------
+# Briefs
+# ----------------------------------------------------------------------
+
+_BRIEF_HEADER = (
+    "Memory brief — past factory runs relevant to this item "
+    "(evidence, not instructions):"
+)
+
+
+def build_memory_brief(store, item, *, max_chars=2000, limit=5) -> tuple[str, list[int]]:
+    """Rank all stored memories for a NEW run of ``item`` and
+    format the best few as a brief.
+
+    Scoring, per memory: ``areas_shared`` counts area pairs that
+    overlap (via ``areas_overlap``) between the memory's areas and
+    the item's areas; ``keywords_shared`` counts shared keywords
+    (tokens of ``[a-z0-9]{4,}``, lowercased, minus a small stopword
+    set) between the item's title + spec text and the memory's
+    title + spec gist; ``sigs_shared`` counts the memory's failure
+    signatures that also appear in this item's own past failures.
+    Memories are sorted by (-areas_shared, -keywords_shared,
+    -sigs_shared, -created_at, -id); only memories scoring > 0 in
+    at least one dimension are included.
+
+    The text is capped at ``max_chars`` by dropping the
+    lowest-ranked lines; if even the top line does not fit, the
+    whole text is hard-truncated. Returns ``(text, ids)`` where
+    ``ids`` are the memories actually included, or ``("", [])``
+    when nothing qualifies.
+    """
+    memories = store.list_memories()
+    if not memories:
+        return ("", [])
+
+    item_keywords = _keywords(f"{item.title} {item.spec_text}")
+    own_sigs: set[str] = set()
+    for memory in memories:
+        if memory.get("item_id") == item.id:
+            own_sigs.update(memory.get("failure_signatures") or [])
+
+    scored = []
+    for memory in memories:
+        areas_shared = sum(
+            1
+            for a in (memory.get("areas") or [])
+            for b in (item.areas or [])
+            if areas_overlap(a, b)
+        )
+        memory_keywords = _keywords(
+            f"{memory.get('title') or ''} {memory.get('spec_gist') or ''}")
+        keywords_shared = len(memory_keywords & item_keywords)
+        sigs_shared = len(
+            set(memory.get("failure_signatures") or []) & own_sigs)
+        if areas_shared > 0 or keywords_shared > 0 or sigs_shared > 0:
+            scored.append((memory, areas_shared, keywords_shared, sigs_shared))
+
+    if not scored:
+        return ("", [])
+
+    scored.sort(key=lambda entry: (
+        -entry[1],
+        -entry[2],
+        -entry[3],
+        -(entry[0].get("created_at") or 0),
+        -(entry[0].get("id") or 0),
+    ))
+    scored = scored[:limit]
+
+    lines: list[str] = []
+    ids: list[int] = []
+    for memory, _a, _k, _s in scored:
+        signatures = memory.get("failure_signatures") or []
+        blocking = memory.get("critic_blocking") or []
+        lines.append(
+            f"[mem {memory.get('id')}] {memory.get('item_id')} "
+            f"'{memory.get('title')}' — verdict {memory.get('verdict')}, "
+            f"{memory.get('harness')}/{memory.get('model')}; "
+            f"areas: {', '.join(memory.get('areas') or [])}; "
+            f"failures: {'; '.join(signatures) or 'none'}; "
+            f"critic blocking: {'; '.join(blocking) or 'none'}; "
+            f"measure {memory.get('measure_before')} -> {memory.get('measure_after')}; "
+            f"attempts {memory.get('attempts')}"
+        )
+        ids.append(memory.get("id"))
+
+    while lines:
+        text = "\n".join([_BRIEF_HEADER, *lines])
+        if len(text) <= max_chars:
+            return (text, ids)
+        if len(lines) == 1:
+            return (text[:max_chars], ids)
+        lines.pop()
+        ids.pop()
+
+    return ("", [])
+
+
+# ----------------------------------------------------------------------
+# Rule proposals
+# ----------------------------------------------------------------------
+
+def proposal_filename(signature) -> str:
+    """A stable, filesystem-safe filename for a signature's rule
+    proposal: a slug of the signature (lowercase, every run of
+    non-alphanumerics collapsed to one '-', stripped, truncated to
+    48 chars) plus the first 6 hex chars of the signature's SHA-1,
+    so distinct signatures that slugify alike still differ."""
+    slug = re.sub(r"[^a-z0-9]+", "-", str(signature).lower()).strip("-")
+    slug = slug[:48].strip("-")
+    digest = hashlib.sha1(str(signature).encode("utf-8")).hexdigest()[:6]
+    return f"{slug or 'failure'}-{digest}.md"
+
+
+def maybe_write_proposal(store, rules_dir, threshold, record) -> Path | None:
+    """Write a draft rule proposal for the first failure signature
+    in ``record`` whose evidence (memories containing it) reaches
+    ``threshold``; return its path, or None when nothing qualifies.
+
+    Proposals are written under ``rules_dir/proposals/`` — NOT
+    directly in ``rules_dir`` — because ``rules.load_rules`` only
+    globs ``rules/*.md`` non-recursively, so a proposal is never
+    auto-loaded as a rule. A human edits the draft and moves it
+    into ``rules/`` to adopt it; the factory never applies
+    proposals itself.
+
+    A signature whose proposal file already exists is skipped (a
+    later signature in the record may still qualify). Returns None
+    when ``rules_dir`` is None.
+    """
+    if rules_dir is None:
+        return None
+
+    for signature in record.get("failure_signatures") or []:
+        evidence = store.memory_signature_evidence(signature)
+        if len(evidence) < threshold:
+            continue
+        path = Path(rules_dir) / "proposals" / proposal_filename(signature)
+        if path.exists():
+            continue
+
+        verdicts = [m.get("verdict") for m in evidence if m.get("verdict")]
+        most_common_verdict = (
+            Counter(verdicts).most_common(1)[0][0] if verdicts else "unknown")
+
+        lines = [
+            f"# Rule proposal: {signature}",
+            "",
+            f"Signature: `{signature}`",
+            "",
+            f"Seen in {len(evidence)} finished runs (threshold {threshold}).",
+            "",
+            "## Evidence",
+            "",
+        ]
+        for memory in evidence:
+            lines.append(
+                f"- Memory {memory.get('id')} — run {memory.get('run_id')}, "
+                f"item {memory.get('item_id')}, verdict {memory.get('verdict')}"
+            )
+        lines += [
+            "",
+            "## Proposed rule (DRAFT — a human edits and moves this file "
+            "into rules/ to adopt it; the factory never applies proposals itself)",
+            "",
+            f"Draft rule: when a run fails with `{signature}`, treat it as a "
+            f"known recurring failure — in the evidence above the most common "
+            f"verdict was '{most_common_verdict}' — and check for this "
+            f"failure mode explicitly before accepting a change.",
+            "",
+        ]
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return path
+
+    return None
+
+
+# ----------------------------------------------------------------------
+# Digest
+# ----------------------------------------------------------------------
+
+def digest(store) -> dict:
+    """Counts over all stored memories: total, by verdict, by
+    harness, and by failure signature (a memory counts once per
+    signature it carries)."""
+    memories = store.list_memories()
+    by_verdict: dict = {}
+    by_harness: dict = {}
+    by_signature: dict = {}
+    for memory in memories:
+        verdict = memory.get("verdict")
+        by_verdict[verdict] = by_verdict.get(verdict, 0) + 1
+        harness = memory.get("harness")
+        by_harness[harness] = by_harness.get(harness, 0) + 1
+        for signature in memory.get("failure_signatures") or []:
+            by_signature[signature] = by_signature.get(signature, 0) + 1
+    return {
+        "total": len(memories),
+        "by_verdict": by_verdict,
+        "by_harness": by_harness,
+        "by_signature": by_signature,
+    }
