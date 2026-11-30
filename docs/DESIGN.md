@@ -16,13 +16,20 @@
       │       │       │     │
   Harness  Models   Checks  Store (SQLite, WAL)
   (agent)  (per     (argv,  items · runs · events ·
-            stage)  counted) checks · usage
+            stage)  counted) checks · usage ·
+                             track_events · heartbeats ·
+                             decisions · memories
       │
   rules/*.md loaded into every run's context
 
   intake.py raises draft items from signals (GitHub issues, a
   failing check, over-budget files) — deterministic rules only.
   ratchet.py gates runs on the check-exception baseline.
+
+  v0.3 layers, all reading/writing the same store:
+  tracking.py — the per-run event stream + scorecard views.
+  board.py    — local web board; its only write is a decision row.
+  memory.py   — episodic records, brief retrieval, rule proposals.
 ```
 
 Modules (`src/opensoftwarefactory/`):
@@ -34,7 +41,10 @@ Modules (`src/opensoftwarefactory/`):
 | `harnesses.py` | Harness interface; builtin loop, Claude Code, Codex, Aider, Gemini CLI, Copilot CLI, OpenHands, shell, scripted adapters |
 | `checks.py` | Check runner: argv-only execution, checked-counts, canaries, timeouts |
 | `factory.py` | The pipeline (design, escalation, post-keep), parallel wave execution, revert test, verdicts |
-| `store.py` | SQLite state (WAL): items, runs, events, check results, usage; schema versioning |
+| `store.py` | SQLite state (WAL): items, runs, events, check results, usage, track events, heartbeats, decisions, memories; schema versioning (v3) |
+| `tracking.py` | The tracking stream: (stage, kind) → tracking kinds, agent identities, heartbeat staleness, recent-run views, per-agent scorecard |
+| `board.py` | Local web board (stdlib http.server): pipeline columns, run timelines, decision POST — the board's only write |
+| `memory.py` | Episodic memory: record collection from run facts, lexical brief retrieval, failure-signature rule proposals |
 | `intake.py` | Deterministic signal → draft work item rules (github / ci / size) |
 | `ratchet.py` | Check-exception ratchet: one file per exception, baseline only goes down |
 | `errors.py` | The error taxonomy: one OSFError hierarchy, stable kinds + exit codes |
@@ -76,6 +86,67 @@ without authority; a trusted host owns policy and execution. Here:
 | (Cleanup section) The ratchet | `ratchet.py` + `osf ratchet`: check exceptions as one file per entry; the recorded baseline can only be lowered — raising it raises `RatchetError`. `osf run` refuses to start over baseline. |
 | (Implicit) Know what a run cost | Providers surface token usage (`Completion.usage`); `_UsageRecorder` wrappers persist per-stage usage + priced cost (from the `prices:` table) to the store; reports show usage and cost-or-unknown. |
 | (Implicit) Escalate when stuck | `escalation.after_failures` + `models.escalate`: consecutive failed attempts swap the builtin loop's provider to the escalation model; the swap is a recorded run event. CLI harnesses (own model) log `escalation-skipped` honestly. |
+| (v0.3) Watch agents work, and decide from one place | `tracking.py` formalizes the event stream with agent identities + heartbeats (`track_events`, `run_heartbeats`); `board.py` renders it as pipeline columns and records human decisions as data (`decisions`) that `osf run`/`osf resume` consume exactly once. |
+| (v0.3) Runs learn from runs | `memory.py`: every finished run writes an episodic record; the next run's brief is retrieved lexically (areas → keywords → failure signatures) and injected into build + critic with the ids recorded; recurring failure signatures draft rule proposals under `rules/proposals/`, which `load_rules` cannot see. |
+
+## Tracking, board, and memory (v0.3)
+
+Three layers, one rule each:
+
+- **Tracking records; it does not judge.** `_RunLog.event` — the
+  pipeline's existing single choke point — now also emits a tracking
+  event through `TrackRecorder`, which maps (stage, kind) pairs to
+  tracking kinds (`run_started`, `stage_entered`, `check_result`,
+  `escalation`, `human_stop`, `verdict`, …) and stamps the acting
+  agent's identity: build-stage events carry the harness and build
+  model, critic/design events their stage model, host actions the
+  `factory` identity. A daemon thread beats the run's heartbeat
+  every `tracking.heartbeat_seconds`; every emit also beats it.
+  Staleness is computed at read time (`run_status`), never written —
+  a stale run is a *view* of a silent run, and `osf resume` remains
+  the actor. The scorecard aggregates only recorded facts; a single
+  unpriced run makes that agent's total cost *unknown* rather than
+  a partial sum wearing a dollar sign.
+- **The board proposes; the runner disposes.** The board server
+  (stdlib `http.server`, one file, no dependencies) reads the store
+  for everything and writes exactly one thing: a `decisions` row
+  via `POST /api/decide` (an explicit POST — a GET on that endpoint
+  is a 405 and changes nothing; this is tested). `osf run` and
+  `osf resume` consume unconsumed decisions for the items in the
+  batch, exactly once: approve passes `human_approved=True` into
+  the run (the intake gate and a mid-run human-action request both
+  honor it, and both log that they did); reject closes the item as
+  `rejected-by-human` without a run. Security posture, stated
+  plainly: the board binds 127.0.0.1 by default and has **no
+  authentication** — it is a local tool for the operator of the
+  machine, and exposing it beyond localhost would hand strangers
+  an approve button. There is deliberately no auth system to
+  misconfigure; the boundary is the bind address.
+- **Memory is evidence, not instructions.** A memory record is
+  collected in `Factory._finish` from what the store already knows
+  (check rows, events, usage) — never from the agent's summary.
+  Retrieval is lexical and transparent: shared touch-areas
+  (via `items.areas_overlap`) rank first, then shared title/spec
+  keywords, then failure signatures the *item itself* has produced
+  before; the brief is capped by characters, dropping the
+  lowest-ranked records first. The injected ids are recorded as a
+  run event, so any brief's influence can be audited. Failure
+  signatures for memory are `check:<name>:<recorded reason>` and
+  `harness:<summary>` — deliberately coarser than the circuit
+  breaker's output-digest signatures, because check output is not
+  persisted. Rule proposals close the loop the article describes
+  ("the fix usually includes a new rule") without automating the
+  judgment: at the threshold, a draft lands in
+  `rules/proposals/<signature>.md` with memory/run ids as evidence;
+  `load_rules` globs only `rules/*.md`, so a proposal can never
+  leak into a run's context unreviewed.
+- **Schema v3 is additive.** `track_events`, `run_heartbeats`,
+  `decisions`, and `memories` are create-if-missing; the migration
+  is the stamp moving 2 → 3. One correctness fix came with it: the
+  store lock is now an `RLock`, because composed queries
+  (search/evidence reading through `list_memories`) nest guarded
+  calls and deadlocked on a plain lock — caught by a smoke run
+  before release, now pinned by a regression test.
 
 ## Design decisions worth knowing
 
@@ -129,8 +200,12 @@ without authority; a trusted host owns policy and execution. Here:
 - Pull-request opening/closing and production-signal follow-up after
   merge (post-keep verification re-runs the measure locally; watching
   a deployed signal is not built).
-- A web dashboard. The state DB is the interface; `osf status` and
-  the markdown reports are the views.
+- Board authentication / remote access. The board is local-only by
+  design (see above); a hosted, multi-user board is a different
+  product and is not on the roadmap disguised as a feature flag.
+- Embeddings-based memory retrieval. The brief ranking is lexical
+  today; swapping the scorer for a vector index is future work, and
+  the recorded-ids audit trail is designed to survive that change.
 - Check canaries are supported by the API and used in tests; the
   spec format does not yet expose a canary field per item (acceptance
   checks are single commands).

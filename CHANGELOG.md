@@ -1,5 +1,89 @@
 # Changelog
 
+## 0.3.0 — 2026-11-30
+
+Three layers on the same state database — 223 tests (was 173),
+90% line coverage.
+
+**Agent tracking**
+- A formal tracking stream (`track_events`): every run emits
+  ordered events — run_started, stage_entered/exited, agent_action,
+  check_result, escalation, heartbeat, human_stop, verdict — each
+  stamped with the acting agent's identity (harness, model,
+  family). The pipeline's run log is the single emission point, so
+  no stage can forget to report.
+- Heartbeats: a live run beats every `tracking.heartbeat_seconds`
+  (default 15); a still-open run whose heartbeat is older than
+  `tracking.stale_after_seconds` (default 120) reads as *stale* —
+  presumed dead, eligible for `osf resume`.
+- `osf track`: recent runs (item, agent, stage, status, duration,
+  cost-or-unknown), `osf track <run-id>` for the timeline,
+  `--agent` filtering, `--export json`, and `--scorecard` — a
+  per-agent scorecard (runs, keeps, rejects, revert-test kills,
+  average attempts, tokens, cost) aggregated only from recorded
+  facts; one unpriced run makes an agent's cost unknown rather
+  than a partial sum.
+
+**Agent board**
+- `osf board`: a stdlib-only local web board over the state DB.
+  Pipeline columns (Intake/Draft, Spec Ready, Designing, Building,
+  Verifying, In Critic, Needs Human, Kept, Rejected), cards with
+  agent badges / attempts / last-event age / cost-or-unknown,
+  run-detail timelines, 2s polling of `/api/board`.
+- Human decisions: Needs Human cards offer Approve / Reject. The
+  POST to `/api/decide` is the board's only write — it records a
+  decision row (`who=human-via-board`). `osf run` and `osf resume`
+  consume decisions exactly once: approve runs the item with its
+  human-only step approved (intake gate and mid-run agent requests
+  both honor it, and log that they did); reject closes the item
+  as `rejected-by-human` with no run. A GET on the decide endpoint
+  is a 405 and changes nothing (tested).
+- Security posture, plainly: binds 127.0.0.1 by default, no
+  authentication. A local tool; do not expose it beyond localhost.
+
+**Memory layer**
+- Episodic records (`memories` table): every finished run — any
+  verdict — leaves title, touch-areas, spec gist, agent, verdict,
+  failure signatures, critic blocking findings, measure
+  before/after, attempts, duration, tokens. Collected from the
+  store's own records, never from the agent's summary.
+- Memory briefs: a new run retrieves the most relevant records —
+  shared touch-areas first, then shared title/spec keywords, then
+  failure signatures the item itself has hit — into a brief capped
+  at `memory.brief_max_chars` (default 2000), injected into both
+  the build prompt and the critic prompt as evidence, not
+  instructions. The run records exactly which memory ids it was
+  shown. Ranking is lexical, not embeddings (documented as a
+  limit; semantic retrieval is future work).
+- Learning loop: a failure signature seen in
+  `memory.proposal_threshold` (default 3) finished runs drafts a
+  rule proposal at `rules/proposals/<signature>.md` with the
+  memory/run ids as evidence. Proposals are never auto-applied
+  and never loaded (`load_rules` globs only `rules/*.md`).
+- `osf memory list|search|show|digest`.
+- Memory failure signatures are `check:<name>:<recorded reason>`
+  / `harness:<summary>` — coarser than the circuit breaker's,
+  because check output is not persisted.
+
+**Store (schema v3)**
+- New tables: `track_events`, `run_heartbeats`, `decisions`,
+  `memories`. Migration is additive (create-if-missing) plus the
+  version stamp moving 2 → 3.
+- Fix: the store lock is now an `RLock`. Composed queries
+  (`search_memories`, `memory_signature_evidence`) read through
+  another guarded method and deadlocked on the plain lock —
+  caught by a pre-release smoke run, pinned by a regression test.
+
+**Config**: new `tracking:` and `memory:` sections, validated like
+everything else (`osf validate`).
+
+Existing tests changed, and why:
+- `test_cli.py::test_version` now asserts 0.3.0 (it pins the
+  package version by design).
+- `test_store_v2.py`: the two schema-version assertions now expect
+  3 (the SCHEMA_VERSION bump above). No other existing test was
+  modified; all 173 v0.2 tests pass unchanged besides these.
+
 ## 0.2.0 — 2026-11-30
 
 Wider, deeper, more robust — 173 tests (was 64), 90% line coverage.

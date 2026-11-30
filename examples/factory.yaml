@@ -78,6 +78,15 @@ timeouts:              # seconds; a hung stage is killed and recorded
 #   exceptions_dir: .osf/exceptions   # baseline can only go down
 #   baseline_file: .osf/ratchet-baseline
 
+# tracking:            # agent tracking (osf track, osf board)
+#   stale_after_seconds: 120   # heartbeat older than this = presumed dead
+#   heartbeat_seconds: 15      # live runs beat this often
+
+# memory:              # episodic memory briefs + rule proposals
+#   enabled: true
+#   brief_max_chars: 2000      # cap on the brief injected into a run
+#   proposal_threshold: 3      # same failure signature N runs -> proposal
+
 # Actions the factory never performs itself. An item (or an agent)
 # that needs one stops the run with a needs-human verdict.
 human_only: [deploy, change-config]

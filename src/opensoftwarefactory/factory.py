@@ -45,6 +45,7 @@ from .models import Message, ModelError, ModelProvider, provider_from_config
 from .ratchet import Ratchet
 from .rules import load_rules
 from .store import Store
+from .tracking import AgentIdentity, TrackRecorder
 
 DEFAULT_TEST_PATTERNS = ("test_*.py", "*_test.py", "test_*.js", "*_test.go", "*Test.java")
 
@@ -161,6 +162,22 @@ class Factory:
             self._apply_harness_timeouts(self.harness)
         self.store = store or Store(config.state_db)
         self.rules_text = load_rules(config.rules_dir)
+        self.tracker = self._make_tracker()
+        self._memory_brief = ""
+        self._memory_ids: list[int] = []
+
+    def _make_tracker(self) -> TrackRecorder:
+        """Agent identities for the tracking stream: who acts in
+        each stage. Build events carry the harness + build model;
+        critic/design events carry their stage's model."""
+        return TrackRecorder(self.store, {
+            "build": AgentIdentity(self.harness.name, self.build_provider.model,
+                                   self.build_provider.family),
+            "critic": AgentIdentity("critic", self.critic_provider.model,
+                                    self.critic_provider.family),
+            "design": AgentIdentity("design", self.design_provider.model,
+                                    self.design_provider.family),
+        })
 
     def _wrap_providers(self):
         self.build_provider = _UsageRecorder(self._bases["build"], self, "build")
@@ -219,6 +236,9 @@ class Factory:
             new.harness = self.harness
         new.store = Store(self.config.state_db)
         new.rules_text = self.rules_text
+        new.tracker = new._make_tracker()
+        new._memory_brief = ""
+        new._memory_ids = []
         return new
 
     # ------------------------------------------------------------------
@@ -252,30 +272,38 @@ class Factory:
                 "go down — fix or remove exceptions instead of raising it.")
 
     def run_items(self, items: list[WorkItem], *,
-                  max_workers: int | None = None) -> list[RunOutcome]:
+                  max_workers: int | None = None,
+                  approved_ids: set[str] | None = None) -> list[RunOutcome]:
         """Run items wave by wave. Items inside a wave run
         CONCURRENTLY (bounded by max_workers); waves themselves are
-        sequential, so conflicting items never overlap in time."""
+        sequential, so conflicting items never overlap in time.
+
+        ``approved_ids``: items whose human-only step a human has
+        approved (a recorded decision — see store.decisions); those
+        items run with the approval in force."""
         self.check_ratchet()
+        approved = approved_ids or set()
         workers = max_workers or self.config.max_workers
         outcomes: list[RunOutcome] = []
         for wave in self.plan_waves(items):
             if len(wave) == 1 or workers <= 1:
-                outcomes.extend(self.run_item(it) for it in wave)
+                outcomes.extend(
+                    self.run_item(it, human_approved=it.id in approved)
+                    for it in wave)
                 continue
             results: dict[int, RunOutcome] = {}
             with ThreadPoolExecutor(max_workers=min(workers, len(wave))) as ex:
-                futs = {ex.submit(self._run_item_isolated, it): i
+                futs = {ex.submit(self._run_item_isolated, it, it.id in approved): i
                         for i, it in enumerate(wave)}
                 for fut in as_completed(futs):
                     results[futs[fut]] = fut.result()
             outcomes.extend(results[i] for i in range(len(wave)))
         return outcomes
 
-    def _run_item_isolated(self, item: WorkItem) -> RunOutcome:
+    def _run_item_isolated(self, item: WorkItem, human_approved: bool = False) -> RunOutcome:
         clone = self.clone()
         try:
-            return clone.run_item(item)
+            return clone.run_item(item, human_approved=human_approved)
         except Exception as exc:  # keep state complete; report, don't crash the wave
             detail = f"{type(exc).__name__}: {exc}"
             try:
@@ -283,7 +311,10 @@ class Factory:
                 rid = clone.store.start_run(item.id, clone.harness.name,
                                             clone.build_provider.family,
                                             clone.critic_provider.family)
+                clone.tracker.emit(rid, "intake", "received",
+                                   {"title": item.title, "areas": item.areas})
                 clone.store.set_item_status(item.id, "failed")
+                clone.tracker.emit(rid, "verdict", "failed", {"detail": detail})
                 clone.store.finish_run(rid, "failed", None)
                 return RunOutcome(rid, item.id, "failed", 0, None, None, detail)
             except Exception:
@@ -292,27 +323,74 @@ class Factory:
     # ------------------------------------------------------------------
     # One item through the pipeline
     # ------------------------------------------------------------------
-    def run_item(self, item: WorkItem) -> RunOutcome:
+    def run_item(self, item: WorkItem, *, human_approved: bool = False) -> RunOutcome:
         cfg = self.config
         self.store.upsert_item(item.id, item.title, item.source_path, item.areas)
         run_id = self.store.start_run(item.id, self.harness.name,
                                       self.build_provider.family, self.critic_provider.family)
-        log = _RunLog(self.store, run_id)
+        log = _RunLog(self.store, run_id, self.tracker)
         log.event("intake", "received", {"title": item.title, "areas": item.areas})
 
+        # Heartbeat: while this run works, beat regularly so `osf
+        # track` and the board can tell a live run from a dead one.
+        stop_beats = threading.Event()
+        beat_thread = None
+        if cfg.heartbeat_seconds and cfg.heartbeat_seconds > 0:
+            def _beat():
+                while not stop_beats.wait(cfg.heartbeat_seconds):
+                    try:
+                        self.tracker.heartbeat(run_id)
+                    except Exception:
+                        pass  # a lost beat is data (staleness), not a crash
+
+            beat_thread = threading.Thread(
+                target=_beat, daemon=True, name=f"osf-heartbeat-{run_id}")
+            beat_thread.start()
+        try:
+            return self._run_item_body(item, run_id, log, human_approved)
+        finally:
+            stop_beats.set()
+            if beat_thread is not None:
+                beat_thread.join(timeout=2)
+
+    def _run_item_body(self, item: WorkItem, run_id: int, log: "_RunLog",
+                       human_approved: bool) -> RunOutcome:
+        cfg = self.config
         # Human-only gate: an item that declares human-only actions
-        # stops here. The factory never performs them.
+        # stops here — unless a human's recorded decision approved
+        # this item (the board records it; `osf run`/`osf resume`
+        # pass it in). The factory never performs them on its own.
         human_needed = [a for a in item.human_only if a in cfg.human_only] or item.human_only
         if item.human_only:
-            log.event("intake", "human-only", {"actions": human_needed})
-            return self._finish(run_id, item, "needs-human", 0, log,
-                                f"item declares human-only action(s): {', '.join(human_needed)}")
+            if human_approved:
+                log.event("intake", "human-approved",
+                          {"actions": human_needed, "via": "recorded human decision"})
+            else:
+                log.event("intake", "human-only", {"actions": human_needed})
+                return self._finish(run_id, item, "needs-human", 0, log,
+                                    f"item declares human-only action(s): {', '.join(human_needed)}")
 
         workspace, branch, cleanup = self._make_workspace(item, run_id, log)
+
+        # Memory brief: what past runs learned about this area of the
+        # codebase, injected into the build + critic context. The run
+        # records exactly which memory ids it was shown.
+        self._memory_brief = ""
+        self._memory_ids = []
+        if cfg.memory_enabled:
+            from .memory import build_memory_brief
+            brief, ids = build_memory_brief(
+                self.store, item, max_chars=cfg.memory_brief_max_chars)
+            self._memory_brief, self._memory_ids = brief, ids
+            if ids:
+                log.event("memory", "injected",
+                          {"memory_ids": ids, "chars": len(brief)})
+
         outcome: RunOutcome | None = None
         self._active_run_id = run_id
         try:
-            outcome = self._pipeline(item, run_id, workspace, branch, log)
+            outcome = self._pipeline(item, run_id, workspace, branch, log,
+                                     human_approved=human_approved)
         finally:
             self._active_run_id = None
             if cleanup:
@@ -320,7 +398,8 @@ class Factory:
         return outcome
 
     def _pipeline(self, item: WorkItem, run_id: int, workspace: Path,
-                  branch: str | None, log: "_RunLog") -> RunOutcome:
+                  branch: str | None, log: "_RunLog", *,
+                  human_approved: bool = False) -> RunOutcome:
         cfg = self.config
         max_attempts = item.max_attempts or cfg.max_attempts
         same_failure_limit = item.same_failure_limit or cfg.same_failure_limit
@@ -371,13 +450,19 @@ class Factory:
             if result.proposed_rule:
                 log.event("rules", "proposed", {"rule": result.proposed_rule})
             if result.human_actions_requested:
-                log.event("build", "human-only-requested",
-                          {"actions": result.human_actions_requested})
-                final = self._finish(run_id, item, "needs-human", attempts, log,
-                                     "agent requested human-only action(s): "
-                                     + ", ".join(result.human_actions_requested),
-                                     workspace=workspace)
-                break
+                if human_approved:
+                    # A human's recorded decision covers this item's
+                    # human-only actions: note it and carry on.
+                    log.event("build", "human-approved-override",
+                              {"actions": result.human_actions_requested})
+                else:
+                    log.event("build", "human-only-requested",
+                              {"actions": result.human_actions_requested})
+                    final = self._finish(run_id, item, "needs-human", attempts, log,
+                                         "agent requested human-only action(s): "
+                                         + ", ".join(result.human_actions_requested),
+                                         workspace=workspace)
+                    break
             if not result.success:
                 feedback = f"The harness reported failure: {result.summary}"
                 sig = f"harness:{result.summary[:80]}"
@@ -636,6 +721,8 @@ TODO (human): review this auto-filed draft before running it.
         if design_text:
             parts += ["", "## Design (from the design stage; design.md in the workspace)",
                       "", design_text]
+        if self._memory_brief:
+            parts += ["", self._memory_brief]
         if self.rules_text:
             parts += ["", self.rules_text]
         return "\n".join(parts)
@@ -748,6 +835,8 @@ TODO (human): review this auto-filed draft before running it.
         if design_text:
             prompt += (f"\n## Design (written before the build; check the "
                        f"change against it)\n{design_text}\n")
+        if self._memory_brief:
+            prompt += f"\n{self._memory_brief}\n"
         if self.rules_text:
             prompt += f"\n{self.rules_text}\n"
         completion = self.critic_provider.complete([Message("user", prompt)])
@@ -799,18 +888,49 @@ TODO (human): review this auto-filed draft before running it.
         from .report import write_report
         report_path = write_report(self.config, self.store, run_id, item, verdict, detail)
         self.store.finish_run(run_id, verdict, report_path)
+        self._record_memory(run_id, item, verdict, log)
         return RunOutcome(run_id=run_id, item_id=item.id, verdict=verdict,
                           attempts=attempts, report_path=report_path,
                           branch=branch, detail=detail)
 
+    def _record_memory(self, run_id: int, item: WorkItem, verdict: str,
+                       log: "_RunLog"):
+        """Episodic memory: every finished run leaves a record the
+        next run can learn from, and a failure signature seen for the
+        Nth time drafts a rule proposal. Memory-keeping must never
+        change a verdict, so failures here are recorded, not raised."""
+        if not self.config.memory_enabled:
+            return
+        try:
+            from .memory import maybe_write_proposal, record_run_memory
+            memory_id = record_run_memory(
+                self.store, run_id, item, verdict,
+                harness=self.harness.name,
+                model=getattr(self.build_provider, "model", None),
+                family=getattr(self.build_provider, "family", None))
+            record = self.store.get_memory(memory_id)
+            if record is not None:
+                path = maybe_write_proposal(
+                    self.store, self.config.rules_dir,
+                    self.config.memory_proposal_threshold, record)
+                if path is not None:
+                    log.event("memory", "rule-proposed",
+                              {"memory_id": memory_id, "path": str(path)})
+        except Exception as exc:  # noqa: BLE001 - recorded, never raised
+            log.event("memory", "record-failed",
+                      {"error": f"{type(exc).__name__}: {exc}"})
+
 
 class _RunLog:
-    def __init__(self, store: Store, run_id: int):
+    def __init__(self, store: Store, run_id: int, tracker: TrackRecorder | None = None):
         self.store = store
         self.run_id = run_id
+        self.tracker = tracker
 
     def event(self, stage: str, kind: str, detail: dict | None = None):
         self.store.log_event(self.run_id, stage, kind, detail or {})
+        if self.tracker is not None:
+            self.tracker.emit(self.run_id, stage, kind, detail or {})
 
 
 def _parse_findings(text: str) -> list[Finding]:

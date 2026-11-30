@@ -5,14 +5,14 @@
 </p>
 
 <p align="center">
-  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-173%20passing-brightgreen.svg" alt="Tests: 173 passing"></a>
+  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-223%20passing-brightgreen.svg" alt="Tests: 223 passing"></a>
   <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/coverage-90%25-brightgreen.svg" alt="Coverage: 90%"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+"></a>
 </p>
 
 <p align="center">
-  <em>The tests and coverage badges record a local run — 173 passing, 90% line
+  <em>The tests and coverage badges record a local run — 223 passing, 90% line
   coverage, see <a href="docs/DEMO.md">docs/DEMO.md</a>.
   A GitHub Actions workflow is not in this repo yet, so there is no live CI status to show.</em>
 </p>
@@ -105,9 +105,37 @@ the result harder than most teams check a pull request:
   it from your `prices:` table. Unpriced models report cost as
   **unknown** — never invented. `osf report` shows the table.
 - **State in one database.** Items, runs, stage events, check
-  results, and usage live in one SQLite file (WAL mode). A crash
-  loses a process, never a fact; `osf resume` picks interrupted
-  items back up.
+  results, usage, tracking events, decisions, and memories live in
+  one SQLite file (WAL mode). A crash loses a process, never a
+  fact; `osf resume` picks interrupted items back up.
+- **Agent tracking.** Every run emits an ordered tracking stream —
+  run started, stage entered/exited, agent actions, check results,
+  escalations, human stops, verdict — each event stamped with the
+  acting agent's identity (harness, model, family). Live runs beat
+  a heartbeat; a run whose heartbeat goes stale is presumed dead
+  and eligible for resume. `osf track` shows recent runs, one run's
+  timeline, a JSON export, and a per-agent **scorecard** (runs,
+  keeps, rejects, revert-test kills, average attempts, tokens,
+  cost-or-unknown) computed only from recorded facts.
+- **An agent board.** `osf board` serves a local web board over the
+  same database: items as cards in pipeline columns (Intake/Draft →
+  Spec Ready → Designing → Building → Verifying → In Critic →
+  Needs Human → Kept / Rejected), run timelines, and a human
+  decision queue. The board's only write is recording an Approve /
+  Reject decision; `osf run` / `osf resume` honor it. Local-only,
+  no authentication — it binds 127.0.0.1 and is not meant to be
+  exposed beyond localhost.
+- **Episodic memory.** Every finished run leaves a memory record
+  (spec gist, touch-areas, agent, verdict, failure signatures,
+  critic blocking findings, measure before/after, attempts,
+  tokens). A new run starts by retrieving the most relevant
+  memories — shared touch-areas first, then shared keywords, then
+  shared failure signatures — into a capped **memory brief** that
+  is injected into both the build and the critic, with the exact
+  memory ids recorded on the run. When the same failure signature
+  recurs across enough runs, the factory drafts a rule proposal
+  under `rules/proposals/` — a human edits and promotes it; the
+  factory never applies its own proposals.
 - **Validated config.** `factory.yaml` is schema-checked on every
   load (`osf validate` runs it standalone): unknown keys, bad types,
   missing stage models, and family collisions are reported at once,
@@ -133,17 +161,23 @@ osf add specs/fix-slugify.md          # validate + register a work item
 osf run                               # run the pipeline
 osf status                            # what happened, from the state DB
 osf report 1                          # the full run report (incl. usage & cost)
+osf track                             # agent tracking: runs, timelines, scorecard
+osf board                             # local web board (http://127.0.0.1:8765)
+osf memory list                       # episodic memories from finished runs
 ```
 
 No API keys handy? Run the offline demos — they drive the full
 pipeline with scripted models and harnesses. `run_demo.py` shows a
 real fix **kept** and a cosmetic fix **rejected** by the revert test;
 `run_demo_v2.py` shows parallel waves, escalation, intake, and
-post-keep verification.
+post-keep verification; `run_demo_v3.py` shows the tracking stream,
+a memory brief citing past runs, a rule proposal drafted from a
+recurring failure, and a board decision honored on resume.
 
 ```bash
 python examples/run_demo.py
 python examples/run_demo_v2.py
+python examples/run_demo_v3.py
 ```
 
 ## How a run flows
@@ -176,6 +210,51 @@ parallel** (bounded by `limits.max_workers`, one worktree and one
 state-DB connection per item). Overlapping items never share a wave,
 so they never run at the same time.
 
+Every stage transition above also lands in the tracking stream and,
+at the end, in the memory layer — the two sections below.
+
+## Tracking, board, and memory
+
+Three layers sit on the same state database:
+
+**Tracking** (`osf track`) — the run's black-box recorder. Each
+event names the agent that acted (harness, model, family), so a
+run driven by three different models reads as three agents' work,
+not one blur. A heartbeat older than `tracking.stale_after_seconds`
+(default 120) marks a still-open run **stale**: presumed dead,
+eligible for `osf resume`. `osf track <run-id>` prints the run's
+timeline, `--export json` dumps it for other tools, and
+`--scorecard` aggregates per agent — including *revert-test kills*,
+the count of an agent's changes rejected because their tests passed
+without the fix.
+
+**Board** (`osf board`) — the same facts as a web page. Columns are
+the pipeline states; cards carry the item, its agent badges,
+attempt count, last-event age, and cost-or-unknown. Runs open into
+a timeline page. Items waiting on a human sit in **Needs Human**
+with Approve / Reject buttons: the click records a decision row
+(`who=human-via-board`, timestamp, run id) — the board itself
+changes nothing else, and the next `osf run` / `osf resume` is what
+acts on it (approve → the item runs with its human-only step
+approved; reject → the item closes as `rejected-by-human`). The
+server is stdlib-only, binds 127.0.0.1, and has **no
+authentication**: run it on your own machine, never exposed.
+
+**Memory** (`osf memory`) — the factory's episodic memory. A run
+that finishes writes what happened: where it worked, which agent,
+the verdict, the failure signatures it hit, what the critic blocked
+on, the measure before and after. The next run over the same ground
+gets a *memory brief* — the most relevant records, ranked by shared
+touch-areas, then shared spec keywords, then failure signatures
+this item has hit before — capped at `memory.brief_max_chars` and
+injected into the builder's and the critic's context as evidence,
+not instructions. The run records exactly which memory ids it was
+shown, so a brief's influence is auditable after the fact. And when
+one failure signature keeps recurring (`memory.proposal_threshold`,
+default 3 runs), the factory writes a draft rule under
+`rules/proposals/` with the run ids as evidence. Promoting it into
+`rules/` is a human's edit, never the factory's.
+
 ## Configuration
 
 One file, `factory.yaml` — models per stage (with families), harness
@@ -188,6 +267,9 @@ osf validate    # schema-check factory.yaml (also runs on every load)
 osf harnesses   # which harnesses are available on this machine
 osf models      # configured stage models + families
 osf ratchet     # check-exception count vs the (only-down) baseline
+osf track       # recent runs + scorecard (--agent, --export json)
+osf board       # local web board over the state DB
+osf memory      # list / search / show / digest the episodic memories
 ```
 
 Exit codes: **0** ok/kept · **1** non-kept verdict, failed gate, or
@@ -200,9 +282,22 @@ harness, model, or intake source unavailable.
   cross-family critic enforcement (before and after escalation),
   escalation, circuit breaker, parallel waves, post-keep
   verification, deterministic intake, the ratchet gate, cost
-  accounting, SQLite state, config validation, and all nine harness
-  adapters are implemented and tested (173 tests, 90% line coverage,
-  including end-to-end kept/rejected runs and a proven-parallel wave).
+  accounting, SQLite state, config validation, all nine harness
+  adapters, and the tracking / board / memory layers are implemented
+  and tested (223 tests, 90% line coverage, including end-to-end
+  kept/rejected runs and a proven-parallel wave).
+- The board is a local operations view, not a hosted product: no
+  authentication, no TLS, one machine. Its decision buttons are a
+  convenience for the same person who could run `osf resume` — the
+  decision is recorded in the DB either way, and the runner, not
+  the board, is what honors it.
+- Memory ranking is lexical — shared areas, shared keywords, shared
+  failure signatures — not embeddings or semantic search. It is
+  transparent and auditable (the run records the ids it was shown),
+  and it will miss paraphrases a vector search would catch.
+  Memory failure signatures are coarser than the circuit breaker's
+  (check name + recorded reason; check output is not persisted, so
+  there is no output digest to match on).
 - The built-in harness drives models through a deliberately simple
   JSON action protocol (read / write / run / done). It works with any
   provider, but a native agent CLI (Claude Code, Codex) will usually

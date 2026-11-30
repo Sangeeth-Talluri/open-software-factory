@@ -4,6 +4,162 @@ Everything on this page was produced by actually running the code in
 this repo. Dates: 2026-11-30 (UTC). No output is staged or edited,
 beyond trimming temp-directory paths.
 
+## Test suite — v0.3.0
+
+```
+$ python -m pytest -q
+................................................................  [100%]
+223 passed in 71.57s
+```
+
+Line coverage (same run, `coverage run -m pytest` + `coverage report`):
+
+```
+Name                                   Stmts   Miss  Cover
+----------------------------------------------------------
+src/opensoftwarefactory/__init__.py        2      0   100%
+src/opensoftwarefactory/board.py         235     47    80%
+src/opensoftwarefactory/checks.py         81      1    99%
+src/opensoftwarefactory/cli.py           427     65    85%
+src/opensoftwarefactory/config.py        209     22    89%
+src/opensoftwarefactory/errors.py         35      0   100%
+src/opensoftwarefactory/factory.py       548     70    87%
+src/opensoftwarefactory/harnesses.py     236     26    89%
+src/opensoftwarefactory/intake.py        115      6    95%
+src/opensoftwarefactory/items.py         140     15    89%
+src/opensoftwarefactory/memory.py        162      2    99%
+src/opensoftwarefactory/models.py        218     24    89%
+src/opensoftwarefactory/ratchet.py        48      2    96%
+src/opensoftwarefactory/report.py         47      0   100%
+src/opensoftwarefactory/rules.py          23      0   100%
+src/opensoftwarefactory/store.py         225      8    96%
+src/opensoftwarefactory/tracking.py      124     11    91%
+----------------------------------------------------------
+TOTAL                                   2875    299    90%
+```
+
+What the 50 new tests cover, beyond everything below:
+
+- **Tracking** — the (stage, kind) → tracking-kind mapping; the
+  stream recorded on a real kept run with the acting agent's identity
+  on each event (build events carry the harness + build model,
+  critic events the critic's family); heartbeat rows written per run;
+  parallel-wave runs each getting their own stream; staleness — a
+  backdated heartbeat flips a run to `stale` at the configured
+  threshold; the scorecard's math (keeps/rejects/revert-kills,
+  average attempts, token sums) and its honesty rule — one unpriced
+  run makes the agent's cost *unknown*, not partially summed.
+- **Board** — column placement for every pipeline state; the JSON
+  API and HTML rendering real item titles; run-detail pages; the
+  decision POST recorded with `who=human-via-board`; invalid
+  decisions rejected with 400; a GET on the decide endpoint returns
+  405 and records nothing.
+- **Decisions honored** — end to end: a CLI run stops needs-human,
+  the board records an approval, `osf resume` runs the item to
+  *kept*; a rejection closes the item as `rejected-by-human` with no
+  new run; decisions for items outside the batch are left unconsumed.
+- **Memory** — records written on kept *and* rejected runs (failure
+  signatures from recorded check rows, critic blocking findings,
+  measure before/after); brief ranking puts an area match above a
+  keyword-only match; the brief respects its character cap and the
+  run records exactly which memory ids were injected (and the critic
+  sees the brief too); the rule proposal fires at the configured
+  threshold and not before, is never written twice, and is invisible
+  to `load_rules`; memories survive a store reopen; `osf memory`
+  list/search/show/digest.
+- **Config** — the new `tracking:` / `memory:` sections validate
+  (bad thresholds and types are precise problems; valid ones pass).
+
+One bug the new tests caught before release: composed store queries
+(`search_memories`, `memory_signature_evidence`) deadlocked on the
+store's lock when they read through another guarded method. The lock
+is now an `RLock`, with a regression test.
+
+## End-to-end demo — v0.3 layers (tracking, board, memory)
+
+`examples/run_demo_v3.py` runs eight runs against one shared state
+DB with scripted providers/harnesses (offline, no keys): a kept fix,
+a revert-test rejection, a second slugify item whose memory brief
+cites both, three identically-failing runs that trigger a rule
+proposal, and a needs-human item decided on the board. Real output,
+temp paths trimmed:
+
+```
+=== RUN A: real fix ===
+verdict: kept (run 1)
+
+=== RUN B: cosmetic fix, same item ===
+verdict: rejected (run 2) — revert test: acceptance check still passes without the change — the tests are not evidence
+
+memories recorded so far: 2 (verdicts: ['rejected', 'kept'])
+
+=== ITEM C: memory brief computed before the run (ids [2, 1]) ===
+Memory brief — past factory runs relevant to this item (evidence, not instructions):
+[mem 2] slugify-001 'Fix slugify' — verdict rejected, scripted/scripted-1; areas: stringtools.py, tests/; failures: check:revert-test:acceptance must FAIL without the fix; critic blocking: none; measure 3.0 -> 3.0; attempts 1
+[mem 1] slugify-001 'Fix slugify' — verdict kept, scripted/scripted-1; areas: stringtools.py, tests/; failures: none; critic blocking: none; measure 3.0 -> 3.0; attempts 1
+verdict: kept (run 3); injected-ids event recorded on the run: {'memory_ids': [2, 1], 'chars': 482}
+
+=== THREE RUNS FAILING ACCEPTANCE THE SAME WAY ===
+  fail-001: verdict failed (run 4)
+  fail-002: verdict failed (run 5)
+  fail-003: verdict failed (run 6)
+rule proposals on disk: ['check-acceptance-exit-code-4-a45ae1.md']
+--- proposal content ---
+# Rule proposal: check:acceptance:exit code 4
+
+Signature: `check:acceptance:exit code 4`
+
+Seen in 3 finished runs (threshold 3).
+
+## Evidence
+
+- Memory 6 — run 6, item fail-003, verdict failed
+- Memory 5 — run 5, item fail-002, verdict failed
+- Memory 4 — run 4, item fail-001, verdict failed
+
+## Proposed rule (DRAFT — a human edits and moves this file into rules/ to adopt it; the factory never applies proposals itself)
+
+Draft rule: when a run fails with `check:acceptance:exit code 4`, treat it as a known recurring failure — in the evidence above the most common verdict was 'failed' — and check for this failure mode explicitly before accepting a change.
+
+load_rules() sees the proposal: False (proposals/ is never auto-loaded)
+
+=== RUN D: item declares human-only 'deploy' ===
+verdict: needs-human (run 7) — item declares human-only action(s): deploy
+
+board /api/board — Needs Human column: [('slugify-003', 'needs-human')]
+board columns: {'Needs Human': 1, 'Kept': 1, 'Rejected': 4}
+board HTML contains item D's title: True
+POST /api/decide -> approve (who=human-via-board, run 7)
+[slugify-003] decision recorded by human-via-board: APPROVE — running with the human-only step approved
+after the recorded approval: verdict kept (run 8) on branch osf/slugify-003-8
+
+=== osf track (recent runs) ===
+  run 8: slugify-003  scripted/scripted-1 stage=verdict  status=kept      dur=1.9s cost=unknown
+  run 7: slugify-003  scripted/scripted-1 stage=verdict  status=needs-human dur=0.0s cost=unknown
+  run 6: fail-003     scripted/scripted-1 stage=memory   status=failed    dur=0.4s cost=unknown
+  run 5: fail-002     scripted/scripted-1 stage=verdict  status=failed    dur=0.4s cost=unknown
+  run 4: fail-001     scripted/scripted-1 stage=verdict  status=failed    dur=0.4s cost=unknown
+  run 3: slugify-002  scripted/scripted-1 stage=verdict  status=kept      dur=2.0s cost=unknown
+```
+
+(The track table is trimmed to the last six runs. The scorecard
+for the demo DB: `scripted/scripted-1` — runs=8, keeps=3, rejects=1,
+revert_kills=1, tokens=1661, cost unknown: no prices are configured
+in the demo, so the number is honestly absent.)
+
+Reading the demo: item C's brief ranked the *rejected* run first —
+both memories share C's touch-areas and keywords equally, and the
+rejected run is the more recent evidence; its line carries the
+revert-test failure signature, which is exactly what a builder
+should see before touching slugify again. The three doomed runs
+never wrote a file, so pytest exited 4 (file not found) identically
+each time; at the third repeat the factory drafted the rule
+proposal with all three run ids as evidence — and `load_rules`
+provably cannot see it. Run D shows the decision loop closing:
+the board's only write is the decision row, and the *runner* (here
+the same `_apply_decisions` helper `osf run`/`osf resume` call) is
+what acts on it.
+
 ## Test suite — v0.2.0
 
 ```
