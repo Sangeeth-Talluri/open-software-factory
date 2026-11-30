@@ -148,7 +148,9 @@ def run_check(spec: CheckSpec, cwd: Path, *, run_canary: bool = True) -> CheckRe
 
     code, out = run_command(spec.command, cwd, spec.timeout)
     count = extract_checked_count(out, spec.count_patterns)
-    if code is None:
+    if code is None and "timed out" in out:
+        passed, reason = False, f"timed out after {spec.timeout}s (killed; recorded as a failure)"
+    elif code is None:
         passed, reason = False, out.strip().splitlines()[-1] if out.strip() else "command failed to run"
     elif code != 0:
         passed, reason = False, f"exit code {code}"

@@ -39,15 +39,16 @@ from pathlib import Path
 
 import yaml
 
+from .errors import SpecError
+
+__all__ = ["SpecError", "Measure", "WorkItem", "parse_spec", "load_spec",
+           "areas_overlap", "items_conflict", "REQUIRED_SECTIONS"]
+
 REQUIRED_SECTIONS = (
     "What the change does",
     "How we will know it works",
     "What it must not break",
 )
-
-
-class SpecError(ValueError):
-    """Raised when a spec is missing required content or fields."""
 
 
 @dataclass

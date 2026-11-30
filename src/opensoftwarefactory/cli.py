@@ -3,14 +3,22 @@
     osf init                      scaffold factory.yaml, rules/, specs/
     osf add <spec.md>             validate + register a work item
     osf run [--item ID]           run pending items through the factory
+                                  (conflict-free waves run in parallel)
     osf status                    items and runs from the state DB
-    osf report <run-id>           print a run's report
+    osf report <run-id>           print a run's report (incl. usage & cost)
     osf resume                    re-run items whose runs were interrupted
+    osf validate                  schema-check factory.yaml
+    osf intake github|ci|size     raise draft work items from signals
+    osf ratchet                   check-exception ratchet gate status
     osf harnesses                 list harnesses and their availability
     osf models                    show configured stage models + families
 
-Exit codes: 0 ok / kept · 1 run finished with a non-kept verdict or a
-usage error · 2 configuration error · 3 harness or model unavailable.
+Exit codes: 0 ok / kept · 1 run finished with a non-kept verdict, a
+failed gate, or a usage error · 2 spec or configuration error (no
+work started) · 3 harness, model, or intake source unavailable.
+All deliberate factory errors are OSFError subclasses (errors.py)
+with a stable `kind` and `exit_code`; the CLI renders them as
+``error (<kind>): <message>``.
 """
 
 from __future__ import annotations
@@ -20,9 +28,11 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .config import DEFAULT_CONFIG, ConfigError, load_config
+from .config import DEFAULT_CONFIG, load_config, validate_config_file
+from .errors import OSFError
 from .harnesses import (AiderHarness, ClaudeCodeHarness, CodexHarness,
-                        HarnessUnavailable, ShellHarness)
+                        CopilotCliHarness, GeminiCliHarness, HarnessUnavailable,
+                        OpenHandsHarness, ShellHarness)
 from .items import SpecError, load_spec
 from .models import ModelError
 from .store import Store
@@ -86,24 +96,23 @@ def _run_items(args, only_ids: list[str] | None) -> int:
     for i, wave in enumerate(waves, 1):
         if len(waves) > 1:
             print(f"wave {i}: {', '.join(it.id for it in wave)}")
+    try:
+        outcomes = factory.run_items(items)
+    except HarnessUnavailable as exc:
+        print(f"harness unavailable: {exc}")
+        return 3
+    except ModelError as exc:
+        print(f"model error: {exc}")
+        return 3
     worst = 0
-    for wave in waves:
-        for item in wave:
-            try:
-                outcome = factory.run_item(item)
-            except HarnessUnavailable as exc:
-                print(f"[{item.id}] harness unavailable: {exc}")
-                return 3
-            except ModelError as exc:
-                print(f"[{item.id}] model error: {exc}")
-                return 3
-            print(f"[{item.id}] run {outcome.run_id}: {outcome.verdict} — {outcome.detail}")
-            if outcome.branch:
-                print(f"  kept on branch: {outcome.branch}")
-            if outcome.report_path:
-                print(f"  report: {outcome.report_path}")
-            if outcome.verdict != "kept":
-                worst = 1
+    for outcome in outcomes:
+        print(f"[{outcome.item_id}] run {outcome.run_id}: {outcome.verdict} — {outcome.detail}")
+        if outcome.branch:
+            print(f"  kept on branch: {outcome.branch}")
+        if outcome.report_path:
+            print(f"  report: {outcome.report_path}")
+        if outcome.verdict != "kept":
+            worst = 1
     return worst
 
 
@@ -164,12 +173,86 @@ def cmd_report(args) -> int:
     return 0
 
 
+def cmd_validate(args) -> int:
+    problems = validate_config_file(args.config)
+    if problems:
+        for p in problems:
+            print(f"error (config): {p}", file=sys.stderr)
+        return 2
+    print(f"{args.config}: valid")
+    return 0
+
+
+def _specs_dir(config) -> Path:
+    return (config.source.parent / "specs") if config.source else Path("specs")
+
+
+def cmd_intake(args) -> int:
+    from .intake import intake_ci, intake_github, intake_size
+    config = load_config(args.config)
+    specs_dir = _specs_dir(config)
+    drafts = []
+    if args.source == "github":
+        label = config.intake_cfg.get("github_label", "osf")
+        drafts = intake_github(repo=config.repo, specs_dir=specs_dir, label=str(label))
+        if not drafts:
+            print(f"no new GitHub issues with label {label!r} to draft")
+    elif args.source == "ci":
+        command = args.command or config.intake_cfg.get("ci_command")
+        if not command:
+            print("error (config): intake ci needs a command: pass --command "
+                  "or set intake.ci_command in factory.yaml", file=sys.stderr)
+            return 2
+        drafts = intake_ci(repo=config.repo, specs_dir=specs_dir, command=str(command))
+        if not drafts:
+            print(f"check passed ({command}) — no work item raised")
+    elif args.source == "size":
+        budget = args.budget or int(config.intake_cfg.get("size_budget_lines", 1000))
+        drafts = intake_size(repo=config.repo, specs_dir=specs_dir, budget_lines=budget)
+        if not drafts:
+            print(f"no files over the {budget}-line budget")
+    for d in drafts:
+        print(f"draft {d.id}: {d.spec_path}  ({d.evidence})")
+    if drafts:
+        print("drafts are skeletons: complete the spec, then `osf add` it. "
+              "Intake never runs a build.")
+    return 0
+
+
+def cmd_ratchet(args) -> int:
+    from .ratchet import Ratchet
+    config = load_config(args.config)
+    if config.ratchet_exceptions_dir is None or config.ratchet_baseline_file is None:
+        print("error (config): ratchet is not configured — set ratchet.exceptions_dir "
+              "and ratchet.baseline_file in factory.yaml", file=sys.stderr)
+        return 2
+    ratchet = Ratchet(config.ratchet_exceptions_dir, config.ratchet_baseline_file)
+    if args.set_baseline is not None:
+        new = ratchet.set_baseline(args.set_baseline)
+        print(f"ratchet baseline set to {new}")
+        return 0
+    if args.lower:
+        new = ratchet.lower_to_current()
+        print(f"ratchet baseline lowered to {new}")
+        return 0
+    ok, count, baseline = ratchet.check()
+    if baseline is None:
+        print(f"ratchet: {count} exception(s), no baseline recorded yet "
+              "(gate reports but does not block; set one with "
+              "`osf ratchet --set-baseline N`)")
+        return 0
+    print(f"ratchet: {count} exception(s), baseline {baseline} — "
+          f"{'within budget' if ok else 'OVER BASELINE'}")
+    return 0 if ok else 1
+
+
 def cmd_harnesses(args) -> int:
     rows = [
         ("builtin", True, "built-in agent loop over the configured build model"),
         ("scripted", True, "deterministic writes for tests/demos (config: harness.writes)"),
     ]
-    for cls in (ClaudeCodeHarness, CodexHarness, AiderHarness):
+    for cls in (ClaudeCodeHarness, CodexHarness, AiderHarness,
+                GeminiCliHarness, CopilotCliHarness, OpenHandsHarness):
         h = cls()
         ok, reason = h.available()
         rows.append((h.name, ok, "ready" if ok else reason))
@@ -182,12 +265,17 @@ def cmd_harnesses(args) -> int:
 def cmd_models(args) -> int:
     from .models import provider_from_config
     config = load_config(args.config)
-    for stage in ("build", "critic"):
+    stages = ["build", "critic"]
+    if config.models_cfg.get("design"):
+        stages.append("design")
+    if config.models_cfg.get("escalate"):
+        stages.append("escalate")
+    for stage in stages:
         try:
             provider = provider_from_config(config.stage_model_cfg(stage))
-            print(f"{stage:<7} {provider.describe()}")
+            print(f"{stage:<9} {provider.describe()}")
         except Exception as exc:
-            print(f"{stage:<7} (unconfigured: {exc})")
+            print(f"{stage:<9} (unconfigured: {exc})")
     return 0
 
 
@@ -224,6 +312,23 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("resume", help="re-run items whose runs were interrupted")
     p.set_defaults(fn=cmd_resume)
 
+    p = sub.add_parser("validate", help="schema-check factory.yaml")
+    p.set_defaults(fn=cmd_validate)
+
+    p = sub.add_parser("intake", help="raise draft work items from deterministic signals")
+    p.add_argument("source", choices=["github", "ci", "size"],
+                   help="github: labelled issues · ci: a failing check · size: over-budget files")
+    p.add_argument("--command", help="check command for 'ci' (or intake.ci_command)")
+    p.add_argument("--budget", type=int, help="line budget for 'size' (or intake.size_budget_lines)")
+    p.set_defaults(fn=cmd_intake)
+
+    p = sub.add_parser("ratchet", help="check-exception ratchet gate")
+    p.add_argument("--set-baseline", type=int, metavar="N",
+                   help="set the baseline (refused if higher than the current baseline)")
+    p.add_argument("--lower", action="store_true",
+                   help="lower the baseline to the current exception count")
+    p.set_defaults(fn=cmd_ratchet)
+
     p = sub.add_parser("harnesses", help="list harnesses and availability")
     p.set_defaults(fn=cmd_harnesses)
 
@@ -233,9 +338,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.fn(args)
-    except (ConfigError, SpecError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
+    except OSFError as exc:
+        print(f"error ({exc.kind}): {exc}", file=sys.stderr)
+        return exc.exit_code
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
