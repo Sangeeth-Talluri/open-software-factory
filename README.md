@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="OpenSoftwareFactory logo" width="180">
+</p>
+
 <h1 align="center">OpenSoftwareFactory</h1>
 
 <p align="center">
@@ -225,6 +229,49 @@ so they never run at the same time.
 Every stage transition above also lands in the tracking stream and,
 at the end, in the memory layer — the two sections below.
 
+```mermaid
+flowchart LR
+    A["Intake<br/>(signals → draft items)"] --> B{"Spec gate<br/>3 required sections"}
+    B -->|no spec, no build| X["Rejected at the gate"]
+    B --> C["Design<br/>(when required)"]
+    C --> D["Build<br/>any harness, any model"]
+    D --> E["Honest checks<br/>counted · canary-proven"]
+    E --> F["Revert test<br/>tests must fail without the fix"]
+    F --> G["Measure<br/>must not get worse"]
+    G --> H["Critic<br/>different model family"]
+    H -->|kept| I["Keep: branch<br/>+ optional draft PR"]
+    H -->|blocking| Y["Rejected"]
+    I --> J["Post-keep verification<br/>regression → follow-up item"]
+    subgraph Around["Around every run"]
+        T["Tracking<br/>osf track"] -.-> D
+        M["Memory brief in ·<br/>memory record out"] -.-> D
+        Bd["Board<br/>osf board · human decisions"] -.-> D
+    end
+```
+
+## How it compares
+
+From the gap matrix in [docs/LANDSCAPE.md](docs/LANDSCAPE.md)
+(18 open-source projects surveyed 2026-11-29; counts are
+yes / partial / no across the 18):
+
+| Practice | OpenSoftwareFactory | Best of the other 18 |
+|---|---|---|
+| Revert test (tests must fail without the fix) | **Yes — a verdict gate** | None (0 yes · 2 partial · 16 no) |
+| Honest checks (checked-counts, fail-on-zero, canaries) | **Yes** | None in full (1 counts-only partial) |
+| Cross-family critic, enforced as an invariant | **Yes — config refuses same-family** | None enforced (1 offers cross-family review) |
+| Human-only boundary list | **Yes** | 1 of 18 |
+| Spec gate (no spec → no build) | **Yes** | 2 of 18 require specs |
+| Agent harnesses | 9 adapters | 6 of 18 support more than one |
+| Models | Any (4 native adapters + any OpenAI-compatible endpoint) | 12 of 18 are model-agnostic |
+
+The point is not that the other projects are weak — several are
+far larger and do things this factory doesn't (container
+sandboxes, hosted UIs, benchmark suites; see the retrospective's
+deferred list). The point is that the four practices in the first
+rows, which the Cowork team credits for trustworthy unattended
+work, were absent from the field — so they are the core here.
+
 ## Tracking, board, and memory
 
 Three layers sit on the same state database:
@@ -400,17 +447,31 @@ harness, model, or intake source unavailable.
   harness adapters are verified against mock transports and fake
   binaries, not live services.
 
+## The stack
+
+Three small, single-purpose tools that fit together:
+
+- **[OpenAgentEval](https://github.com/Sangeeth-Talluri/open-agent-eval)** — evaluate agents: score agent traces with deterministic evaluators and calibrated LLM judges.
+- **[OpenScrapeAgent](https://github.com/Sangeeth-Talluri/open-scrape-agent)** — gather data: fetch and extract web content with an agent, including social sources.
+- **OpenSoftwareFactory** (this repo) — build software: turn specs into verified, reviewed code changes.
+
+Evaluate the agent, gather the data, build the software — each
+tool is usable alone; together they cover the loop.
+
 ## Docs
 
 - [docs/LANDSCAPE.md](docs/LANDSCAPE.md) — 18 OSS projects reviewed
   (verified stars/license/activity) + the gap matrix
 - [docs/DESIGN.md](docs/DESIGN.md) — architecture, and how each
   practice maps to a feature
+- [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md) — the v0.4 audit:
+  every gap found, with its disposition
 - [docs/DEMO.md](docs/DEMO.md) — test results, coverage, and the
   end-to-end demos, with real output
 - [docs/LAUNCH.md](docs/LAUNCH.md) — launch posts
-- [examples/](examples/) — example `factory.yaml`, spec, rules, and
-  the runnable demos
+- [examples/](examples/) — worked configurations (local, cloud,
+  revert-proof bugfix, fixture-guarded refactor, budgeted batch),
+  an example `factory.yaml`, specs, rules, and the runnable demos
 
 ## License
 
