@@ -1,0 +1,48 @@
+# 04 — scripted factory whose harness performs the refactor.
+# No keys: scripted providers + the scripted harness throughout.
+# Copy to your project root as factory.yaml.
+repo: .
+workspace_root: .osf/workspaces
+state_db: .osf/state.db
+reports_dir: .osf/reports
+
+models:
+  build:
+    provider: scripted
+    family: alpha
+    responses: []
+  critic:
+    provider: scripted
+    family: beta
+    responses: ['{"findings": []}']
+
+harness:
+  name: scripted
+  writes:
+    behavior.py: |
+      import sys
+
+
+      def transform_words(text):
+          return [w for w in text.strip().lower().split() if w]
+
+
+      def transform(text):
+          return "-".join(transform_words(text))
+
+
+      if __name__ == "__main__":
+          sys.stdout.write(transform(sys.stdin.read()))
+    tests/test_behavior.py: |
+      from behavior import transform, transform_words
+
+
+      def test_words_extracted():
+          assert transform_words("Hello   World") == ["hello", "world"]
+
+
+      def test_transform_unchanged():
+          assert transform("Hello World") == "hello-world"
+          assert transform("  Many   Spaces Here ") == "many-spaces-here"
+
+human_only: [deploy, change-config]

@@ -1,0 +1,25 @@
+# 01 — fully local: Ollama builder + Ollama critic (two families)
+#
+# Copy this file to your project root as factory.yaml.
+# Needs: a running Ollama server (`ollama serve`) with both models
+# pulled. No API keys, no cloud calls.
+repo: .
+workspace_root: .osf/workspaces
+state_db: .osf/state.db
+reports_dir: .osf/reports
+
+models:
+  build:
+    provider: ollama
+    model: llama3.1:8b
+    family: llama          # the family label is what the critic rule checks
+  critic:
+    provider: ollama
+    model: qwen2.5:7b
+    family: qwen           # a DIFFERENT model family from the builder
+
+harness:
+  name: builtin            # the built-in loop drives the build model directly
+
+human_only: [deploy, change-config]
+allow_same_family: false

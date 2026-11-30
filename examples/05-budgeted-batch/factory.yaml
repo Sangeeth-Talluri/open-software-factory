@@ -1,0 +1,50 @@
+# 05 — a budgeted batch: dependencies + per-run ceilings + waves.
+# No keys: scripted providers + the scripted harness throughout.
+# Copy to your project root as factory.yaml.
+repo: .
+workspace_root: .osf/workspaces
+state_db: .osf/state.db
+reports_dir: .osf/reports
+
+models:
+  build:
+    provider: scripted
+    family: alpha
+    responses: []
+  critic:
+    provider: scripted
+    family: beta
+    responses: ['{"findings": []}']
+
+harness:
+  name: scripted
+  writes:
+    stringtools.py: |
+      import re
+
+
+      def slugify(text):
+          text = text.strip().lower()
+          text = re.sub(r"[^a-z0-9]+", "-", text)
+          return text.strip("-")
+    tests/test_stringtools.py: |
+      from stringtools import slugify
+
+
+      def test_lowercases():
+          assert slugify("Hello World") == "hello-world"
+
+
+      def test_strips_punctuation():
+          assert slugify("Hello, World!") == "hello-world"
+
+limits:
+  max_workers: 2
+
+# Every run in the batch gets this ceiling; a spec can tighten it
+# for itself (see spec-batch-c.md, which caps itself at 25 tokens
+# and therefore stops — on purpose, to show the mechanism).
+budgets:
+  max_tokens_per_run: 100000
+
+human_only: [deploy, change-config]

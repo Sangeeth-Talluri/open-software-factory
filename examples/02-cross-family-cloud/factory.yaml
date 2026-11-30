@@ -1,0 +1,42 @@
+# 02 — cross-family cloud: Claude builds, an OpenAI-family model critiques
+#
+# Copy this file to your project root as factory.yaml.
+# NEEDS KEYS (via environment variables — never in this file):
+#   ANTHROPIC_API_KEY   for models.build (design stage / builtin loop)
+#   OPENAI_API_KEY      for models.critic
+# The claude-code harness itself uses Claude Code's own login.
+repo: .
+workspace_root: .osf/workspaces
+state_db: .osf/state.db
+reports_dir: .osf/reports
+
+models:
+  build:
+    provider: anthropic
+    model: claude-sonnet-4-5
+    family: anthropic
+    api_key_env: ANTHROPIC_API_KEY
+  critic:
+    provider: openai-compatible
+    model: gpt-5.1-codex
+    family: openai
+    api_key_env: OPENAI_API_KEY
+  # Optional: a stronger model the builtin loop escalates to after
+  # repeated failures (CLI harnesses own their model; escalation is
+  # recorded as skipped for them).
+  # escalate:
+  #   provider: anthropic
+  #   model: claude-opus-4-5
+  #   family: anthropic
+  #   api_key_env: ANTHROPIC_API_KEY
+
+harness:
+  name: claude-code        # Claude Code CLI does the building
+
+# Prices (USD per 1M tokens) enable cost reporting and cost budgets.
+# Fill in YOUR prices; unpriced models report cost as unknown.
+# prices:
+#   gpt-5.1-codex: {input_per_mtok: 0.0, output_per_mtok: 0.0}
+
+human_only: [deploy, change-config]
+allow_same_family: false

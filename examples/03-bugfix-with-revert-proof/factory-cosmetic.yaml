@@ -1,0 +1,43 @@
+# 03 (run B) — same spec, but the harness makes a COSMETIC change:
+# it adds an unrelated helper, leaves the bug in place, and writes a
+# test that was already true of the buggy code. Acceptance passes.
+# The revert test is what catches it. Copy to your project root as
+# factory.yaml (replacing run A's) to replay the rejection.
+repo: .
+workspace_root: .osf/workspaces
+state_db: .osf/state.db
+reports_dir: .osf/reports
+
+models:
+  build:
+    provider: scripted
+    family: alpha
+    responses: []
+  critic:
+    provider: scripted
+    family: beta
+    responses: ['{"findings": []}']
+
+harness:
+  name: scripted
+  writes:
+    stringtools.py: |
+      import re
+
+
+      def slugify(text):
+          # BUG (unchanged): does not lowercase, does not strip punctuation.
+          return re.sub(r"\s+", "-", text.strip())
+
+
+      def slugify_v2_placeholder(text):
+          return slugify(text)
+    tests/test_stringtools.py: |
+      from stringtools import slugify
+
+
+      def test_returns_hyphenated_string():
+          # True of the BUGGY code too — this test proves nothing.
+          assert slugify("Hello World") == "Hello-World"
+
+human_only: [deploy, change-config]
