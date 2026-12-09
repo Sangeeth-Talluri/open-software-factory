@@ -401,7 +401,15 @@ def load_config(path: str | Path) -> FactoryConfig:
     problems = validate_config(raw)
     if problems:
         raise ConfigError("factory.yaml is invalid:\n" + "\n".join(f"  - {p_}" for p_ in problems))
-    base = p.parent
+    # Absolutize the config's directory: every relative path in the
+    # file resolves against it, and the resolved paths themselves
+    # must be absolute. A relative workspace path silently corrupts
+    # a run — `git -C <repo> worktree add <relative path>` resolves
+    # the path against the repo directory, so the worktree lands in
+    # a different directory from the one the harness writes to, and
+    # the change detector then sees no changes at all (the eval
+    # runner absolutizes its staging paths for the same reason).
+    base = p.resolve().parent
 
     def resolve(value, default):
         v = value if value is not None else default

@@ -35,6 +35,18 @@ v0.5 adds the eval layer's records on the same philosophy:
   the factory actually produced, the outcome class it was classified
   as, whether it matched the golden expectation, and the per-rep
   state DB + run id so traces can be exported later.
+
+v0.5.2 adds two more:
+
+- ``run_outputs`` — the searchable output index: the full text of
+  the outputs a run produced (check output, fixture output, eval
+  verification output), one row per output, so the verify stage
+  can search recorded output instead of re-running commands or
+  embedding whole logs in a prompt. The recorded check rows keep
+  the facts; the index only makes the text findable.
+- ``eval_case_results.tokens_by_stage`` — per-stage token totals
+  for the rep, so the eval scorecard can show where the tokens
+  went, not just how many there were.
 """
 
 from __future__ import annotations
@@ -48,7 +60,7 @@ from pathlib import Path
 
 from .errors import StoreError
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -99,6 +111,14 @@ CREATE TABLE IF NOT EXISTS usage (
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
     cost_usd REAL
+);
+CREATE TABLE IF NOT EXISTS run_outputs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    ts REAL NOT NULL,
+    stage TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -159,6 +179,7 @@ CREATE TABLE IF NOT EXISTS eval_case_results (
     properties_ok INTEGER,
     attempts INTEGER NOT NULL DEFAULT 0,
     tokens INTEGER NOT NULL DEFAULT 0,
+    tokens_by_stage TEXT NOT NULL DEFAULT '{}',
     cost_usd REAL,
     duration_seconds REAL,
     run_id INTEGER,
@@ -238,7 +259,10 @@ class Store:
         at SCHEMA_VERSION; a stamp from the future is left alone.
         v4 adds the runs.dry_run column when missing; v5 adds the
         eval tables (pure CREATE IF NOT EXISTS, above); v6 adds the
-        memories provenance / corrected_at columns when missing."""
+        memories provenance / corrected_at columns when missing;
+        v7 adds the run_outputs table (pure CREATE IF NOT EXISTS,
+        above) and the eval_case_results.tokens_by_stage column
+        when missing."""
         columns = {
             row["name"]
             for row in self.db.execute("PRAGMA table_info(runs)").fetchall()
@@ -246,6 +270,16 @@ class Store:
         if columns and "dry_run" not in columns:
             self.db.execute(
                 "ALTER TABLE runs ADD COLUMN dry_run INTEGER NOT NULL DEFAULT 0"
+            )
+        eval_columns = {
+            row["name"]
+            for row in self.db.execute(
+                "PRAGMA table_info(eval_case_results)").fetchall()
+        }
+        if eval_columns and "tokens_by_stage" not in eval_columns:
+            self.db.execute(
+                "ALTER TABLE eval_case_results ADD COLUMN tokens_by_stage "
+                "TEXT NOT NULL DEFAULT '{}'"
             )
         mem_columns = {
             row["name"]
@@ -417,6 +451,31 @@ class Store:
             total["cost_usd"] = None
         total["by_stage"] = by_stage
         return total
+
+    # -- output index (v0.5.2) ----------------------------------------
+    @_guarded
+    def record_output(self, run_id: int, stage: str, source: str, text: str) -> int:
+        """Index one output text produced by a run. The id is the
+        citation handle: a verdict note or a critic prompt can point
+        at the recorded text by output id instead of re-quoting it."""
+        cur = self.db.execute(
+            "INSERT INTO run_outputs(run_id, ts, stage, source, text) "
+            "VALUES (?,?,?,?,?)",
+            (run_id, time.time(), stage, source, text),
+        )
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    @_guarded
+    def run_outputs(self, run_id: int) -> list[dict]:
+        return [dict(r) for r in self.db.execute(
+            "SELECT * FROM run_outputs WHERE run_id=? ORDER BY id", (run_id,))]
+
+    @_guarded
+    def get_output(self, output_id: int) -> dict | None:
+        row = self.db.execute(
+            "SELECT * FROM run_outputs WHERE id=?", (output_id,)).fetchone()
+        return dict(row) if row else None
 
     # -- crash recovery ----------------------------------------------
     @_guarded
@@ -662,9 +721,9 @@ class Store:
         cur = self.db.execute(
             "INSERT INTO eval_case_results(eval_run_id, case_id, title, hard, rep, "
             "expected, outcome, verdict, matched, false_keep, false_reject, "
-            "properties_ok, attempts, tokens, cost_usd, duration_seconds, "
-            "run_id, state_db, branch, detail) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "properties_ok, attempts, tokens, tokens_by_stage, cost_usd, "
+            "duration_seconds, run_id, state_db, branch, detail) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (eval_run_id, row["case_id"], row.get("title", ""),
              1 if row.get("hard") else 0, int(row["rep"]), row["expected"],
              row.get("outcome"), row.get("verdict"),
@@ -674,6 +733,7 @@ class Store:
              (None if row.get("properties_ok") is None
               else 1 if row["properties_ok"] else 0),
              int(row.get("attempts", 0)), int(row.get("tokens", 0)),
+             json.dumps(row.get("tokens_by_stage") or {}),
              row.get("cost_usd"), row.get("duration_seconds"),
              row.get("run_id"), row.get("state_db"), row.get("branch"),
              row.get("detail", "")),
@@ -752,5 +812,6 @@ class Store:
                 d[key] = bool(d[key])
             if d["properties_ok"] is not None:
                 d["properties_ok"] = bool(d["properties_ok"])
+            d["tokens_by_stage"] = json.loads(d.get("tokens_by_stage") or "{}")
             out.append(d)
         return out

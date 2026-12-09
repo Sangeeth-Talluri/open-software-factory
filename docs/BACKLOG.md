@@ -26,5 +26,11 @@ context are not the metric — a smaller context that costs more per
 resolved case fails the gate). If the pilot cannot beat the plain
 file-path flow on billed cost, it stays here.
 
-**Status.** Not built. No dependency added. Revisit when a verify
-stage run is demonstrably bottlenecked on re-reading large outputs.
+**Status.** Built in v0.5.2, scoped exactly as the pilot shape
+above: check outputs (acceptance, revert test, fixture) and the
+eval verify output are indexed in the run's own store, and the
+critic's prompt carries searched slices of recorded check output
+instead of guesses about what the checks printed. The gate
+above is unchanged and still open: the index stays scoped to
+the verify stage unless a measured rerun shows billed cost per
+successful task falling with quality held.

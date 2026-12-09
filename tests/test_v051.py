@@ -209,15 +209,15 @@ def test_update_memory_corrects_narrative_only(tmp_path):
     s.close()
 
 
-def test_store_schema_is_v6_with_memory_columns(tmp_path):
+def test_store_schema_is_v7_with_memory_columns(tmp_path):
     s = _store(tmp_path)
-    assert s.schema_version == 6
+    assert s.schema_version == 7
     cols = {row[1] for row in s.db.execute("PRAGMA table_info(memories)")}
     assert {"provenance", "corrected_at"} <= cols
     s.close()
 
 
-def test_v5_database_migrates_to_v6(tmp_path):
+def test_v5_database_migrates_to_v7(tmp_path):
     """A database written by the previous schema (memories with
     no provenance / corrected_at columns) gains both columns on
     open, and its rows read back with the default provenance."""
@@ -241,7 +241,7 @@ def test_v5_database_migrates_to_v6(tmp_path):
     conn.commit()
     conn.close()
     s = Store(db)
-    assert s.schema_version == 6
+    assert s.schema_version == 7
     memory = s.list_memories()[0]
     assert memory["provenance"] == "first-hand"
     assert memory["corrected_at"] is None

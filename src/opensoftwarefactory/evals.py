@@ -82,6 +82,7 @@ from .config import FactoryConfig, load_config
 from .errors import EvalError
 from .factory import Factory
 from .items import load_spec
+from .outputs import index_output
 from .rules import load_rules
 from .store import Store
 
@@ -371,38 +372,58 @@ def _build_start_repo(case: EvalCase, dest: Path) -> None:
 
 
 def _verify_keep_properties(case: EvalCase, repo: Path, branch: str | None,
-                            timeout: float) -> tuple[bool | None, str]:
+                            timeout: float, store: Store | None = None,
+                            run_id: int | None = None) -> tuple[bool | None, str]:
     """Verify a keep's expected properties on the kept branch.
 
     Returns (True/False, note), or (None, note) when the case
     declares no properties. A keep with no branch to inspect fails
-    verification — an unverifiable keep is not evidence."""
+    verification — an unverifiable keep is not evidence.
+
+    When the run's store is given, the verify command's output is
+    recorded in the run's output index (v0.5.2) and the note cites
+    its output id — the verification's evidence is the recorded
+    output itself, searchable instead of re-run."""
     if not case.files_after_keep and not case.verify_after_keep:
         return None, ""
     if not branch:
         return False, "verdict was kept but no branch exists to verify"
     notes: list[str] = []
+    failed = False
     for rel in case.files_after_keep:
         code, _ = _git(repo, "cat-file", "-e", f"{branch}:{rel}")
         if code != 0:
+            failed = True
             notes.append(f"expected file missing on kept branch: {rel}")
     if case.verify_after_keep:
         cmd = case.verify_after_keep.replace("{python}", sys.executable)
         wt = repo.parent / "verify-wt"
         code, out = _git(repo, "worktree", "add", "--force", str(wt), branch)
         if code != 0:
+            failed = True
             notes.append(f"could not check out kept branch to verify: {out[-200:]}")
         else:
             try:
                 rc, vout = run_command(shlex.split(cmd), wt, timeout=timeout)
+                if store is not None and run_id is not None:
+                    try:
+                        oid = index_output(store, run_id, "verify",
+                                           "verify_after_keep", vout)
+                        notes.append(
+                            f"verify output recorded as output #{oid} "
+                            "in the run's output index")
+                    except Exception:  # noqa: BLE001 — evidence aid only
+                        pass
                 if rc != 0:
+                    failed = True
                     notes.append(
                         f"verify_after_keep failed (exit {rc}): {vout[-300:]}")
             finally:
                 _git(repo, "worktree", "remove", "--force", str(wt))
-    if notes:
+    if failed:
         return False, "; ".join(notes)
-    return True, "expected files present; verify command passed"
+    return True, "expected files present; verify command passed" + (
+        "; " + "; ".join(notes) if notes else "")
 
 
 def run_suite(operator_config: FactoryConfig, suite: Suite, *,
@@ -513,12 +534,17 @@ def _run_case_rep(operator_config: FactoryConfig, suite: Suite,
     totals = factory.store.usage_totals(outcome.run_id)
     tokens = int(totals.get("input_tokens") or 0) + int(totals.get("output_tokens") or 0)
     cost = totals.get("cost_usd")
+    tokens_by_stage = {
+        stage: int(b.get("input_tokens") or 0) + int(b.get("output_tokens") or 0)
+        for stage, b in (totals.get("by_stage") or {}).items()
+    }
 
     properties_ok: bool | None = None
     prop_note = ""
     if outcome.verdict == "kept":
         properties_ok, prop_note = _verify_keep_properties(
-            case, repo, outcome.branch, cfg.timeout_check)
+            case, repo, outcome.branch, cfg.timeout_check,
+            store=factory.store, run_id=outcome.run_id)
     actual = classify_outcome(outcome.verdict, outcome.detail)
     matched = outcome_matches(case.expect, actual, properties_ok)
     detail = outcome.detail
@@ -533,6 +559,7 @@ def _run_case_rep(operator_config: FactoryConfig, suite: Suite,
         "false_reject": _is_false_reject(case.expect, outcome.verdict),
         "properties_ok": properties_ok,
         "attempts": outcome.attempts, "tokens": tokens, "cost_usd": cost,
+        "tokens_by_stage": tokens_by_stage,
         "duration_seconds": round(duration, 3),
         "run_id": outcome.run_id, "state_db": str(stage / "state.db"),
         "branch": outcome.branch, "detail": detail,
@@ -587,6 +614,10 @@ def scorecard_from_rows(*, suite_id: str, eval_run_id: int, k: int,
     all_costs_known = bool(rows) and all(r["cost_usd"] is not None for r in rows)
     total_cost = (sum(r["cost_usd"] for r in rows) if all_costs_known else None)
     total_tokens = sum(int(r["tokens"]) for r in rows)
+    tokens_by_stage: dict[str, int] = {}
+    for r in rows:
+        for stage, n in (r.get("tokens_by_stage") or {}).items():
+            tokens_by_stage[stage] = tokens_by_stage.get(stage, 0) + int(n)
 
     revert_rows = [r for r in rows if r["expected"] == "reject-revert"]
     revert_precision = (
@@ -607,6 +638,7 @@ def scorecard_from_rows(*, suite_id: str, eval_run_id: int, k: int,
                     if case_cards else 0.0)),
         "worst_case_score": (min((c["score"] for c in case_cards), default=0.0)),
         "tokens": total_tokens,
+        "tokens_by_stage": tokens_by_stage,
         "cost_usd": total_cost,
         "cost_per_resolved_usd": (
             (total_cost / total_resolved)
@@ -687,12 +719,15 @@ def scorecard_claims(rows: list[dict], totals: dict) -> list[dict]:
                     f"({len(keeps)} keep(s))",
         })
 
+    by_stage = totals.get("tokens_by_stage") or {}
     claims.append({
         "claim": "token totals",
         "basis": "read-from-source",
         "status": "complete",
         "note": f"{totals['tokens']} tokens across {len(rows)} rep(s), "
-                "summed from recorded usage",
+                "summed from recorded usage"
+                + (f"; by stage: {', '.join(f'{s} {by_stage[s]}' for s in sorted(by_stage))}"
+                   if by_stage else ""),
     })
 
     unpriced = [r for r in rows if r.get("cost_usd") is None]
@@ -758,6 +793,14 @@ def render_scorecard(card: dict) -> str:
     lines.append(f"tokens: {t['tokens']} "
                  f"({_fmt_cost(t['cost_usd'])} total; cost per resolved: "
                  f"{_fmt_cost(t['cost_per_resolved_usd'])})")
+    by_stage = t.get("tokens_by_stage") or {}
+    if by_stage:
+        lines.append("tokens by stage: " + " · ".join(
+            f"{s} {by_stage[s]}" for s in sorted(by_stage)))
+    if t["cost_usd"] is None:
+        lines.append("cost: unpriced — at least one rep's model calls "
+                     "have no configured price; money cost is unknown, "
+                     "never estimated")
     lines.append(f"mean attempts: {t['mean_attempts']:.1f} · "
                  f"mean duration: {t['mean_duration_seconds']:.1f}s")
     claims = card.get("claims") or []

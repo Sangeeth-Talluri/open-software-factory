@@ -1,5 +1,85 @@
 # Changelog
 
+## 0.5.2 — 2026-12-09
+
+A live-test release: the factory was run end to end against a
+real hosted model (Google Gemini, `gemini-3.5-flash-lite`,
+through the native provider) on a small spec — a string-reversal
+function with tests — and the run, the eval scorecard, and two
+real bugs came out of it. Both bugs were in the factory's own
+path handling, not the model, and both are fixed here with
+regression tests. State schema v7; every addition is additive.
+
+**Bug: relative config paths silently corrupted a run.** When
+`factory.yaml` was loaded from a relative path, every path it
+resolved stayed relative — and `git -C <repo> worktree add
+<relative path>` resolves that path against the repo directory,
+so the worktree landed in a different directory from the one the
+harness wrote to. The build "worked" (the harness wrote to a
+plain directory and the checks ran there), but the change
+detector ran `git status` in a non-repository, fell back to a
+content compare that skipped every path containing a `.osf`
+part, and reported zero changes — so the revert test reverted
+nothing and the run was rejected for "tests that are not
+evidence" that were, in fact, fine. `load_config` now
+absolutizes the config's directory before resolving (the eval
+runner already absolutized its staging paths for this reason;
+now the factory does too), and the copy-mode change detector
+tests the `.osf` guard against the workspace-relative path, so
+a workspace living under a `.osf` directory — the default
+layout — is no longer invisible to it.
+
+**Bug: new files in new directories were invisible to the
+critic.** `git status --porcelain` collapses a new directory
+into a single `?? tests/` entry, so `_workspace_changes` never
+listed the files inside it: the critic once blocked a change
+for a "missing" test file that the acceptance check had just
+run. The status call now passes `--untracked-files=all`.
+
+**Searchable output index (the backlog pilot, built).** A
+run's check outputs — acceptance, revert test, fixture gate —
+are now indexed in full in the run's own store (`run_outputs`,
+schema v7) as they are produced, and a new `outputs` module
+searches them: line slices with context, each carrying its
+output id, stage, source, and line number. The critic prompt
+gains a short evidence section built from that search — the
+lines where the run's checks reported their results, citable as
+`output #N` — instead of the critic having to guess what the
+checks printed, and the eval layer records a keep's
+`verify_after_keep` output in the same index and cites its id
+in the verification note. The index is a retrieval aid, never a
+gate input: no verdict reads it, indexing is best-effort and
+cannot change an outcome, and the recorded check rows remain
+the facts. The backlog entry stays open on its original gate —
+billed cost per successful task must fall on a measured rerun
+before the index grows beyond the verify stage.
+
+**Run cost report.** The run report, the board, and the eval
+scorecard now share one cost summary (`report.cost_summary`):
+tokens by stage, and the money cost when every recorded call
+was priced from configured rates. When any call is unpriced the
+summary says so in plain words — `unpriced`, money cost unknown
+— on the report's by-stage table, the board card and run page,
+and the scorecard (whose token-totals claim now names the
+by-stage split, and which prints an explicit `cost: unpriced`
+line). The report's old "estimated cost" wording is gone: a
+number is shown only when it was priced, never estimated. Eval
+rows persist their per-stage token split
+(`tokens_by_stage`), so the scorecard's split survives the
+database round-trip.
+
+**Live-test record.** On Gemini (`gemini-3.5-flash-lite`,
+build and critic, same-family override declared in the config):
+the spec passed the spec gate, the model wrote the function
+and its three tests, acceptance passed, the revert test proved
+the tests (acceptance exits 2 without the fix), the critic
+returned no findings, and the change was kept on its branch.
+A one-case golden suite through `osf eval run` resolved 1/1
+with claims labelled as designed — verdicts, properties, and
+token totals `read-from-source · complete`; money cost
+`inferred · PARTIAL`, because the model has no configured
+price: money totals omitted, never estimated.
+
 ## 0.5.1 — 2026-12-09
 
 A discipline release: the factory's own prompts, memory, and

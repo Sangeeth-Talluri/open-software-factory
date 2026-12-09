@@ -45,6 +45,7 @@ from .harnesses import Harness, HarnessTask, ScriptedHarness, harness_from_confi
 from .items import WorkItem, items_conflict
 from .models import Message, ModelError, ModelProvider, ScriptedProvider, provider_from_config
 from .notify import notify_event
+from .outputs import evidence_for_critic, index_output
 from .pr import open_pr
 from .ratchet import Ratchet
 from .rules import load_rules, rule_file_warnings
@@ -664,6 +665,7 @@ class Factory:
                 workspace)
             self.store.record_check(run_id, check.name, check.exit_code,
                                     check.checked_count, check.passed, check.reason)
+            self._index_output(run_id, "checks", check.name, check.output)
             log.event("checks", "acceptance",
                       {"passed": check.passed, "exit_code": check.exit_code,
                        "checked_count": check.checked_count, "reason": check.reason})
@@ -732,7 +734,8 @@ class Factory:
                     break
 
             # Critic — a different model family from the builder.
-            findings = self._critic_review(item, workspace, log, design_text)
+            findings = self._critic_review(item, workspace, log, design_text,
+                                           run_id=run_id)
             blocking = [f for f in findings if f.severity == "blocking"]
             if blocking:
                 final = self._finish(run_id, item, "rejected", attempts, log,
@@ -978,7 +981,13 @@ TODO (human): review this auto-filed draft before running it.
     def _workspace_changes(self, workspace: Path) -> list[str]:
         """Changed/added files in the workspace. Git mode: `git status`.
         Copy mode: content-compare against the source repo."""
-        code, out = _git(workspace, "status", "--porcelain")
+        # --untracked-files=all: plain porcelain collapses a new
+        # directory into a single `?? tests/` entry, which made new
+        # files inside new directories invisible to the critic and
+        # the revert test (the critic once blocked a change for a
+        # "missing" test file that acceptance had just run).
+        code, out = _git(workspace, "status", "--porcelain",
+                         "--untracked-files=all")
         if code == 0:
             files = []
             for line in out.splitlines():
@@ -990,13 +999,22 @@ TODO (human): review this auto-filed draft before running it.
         changed = []
         repo = self.config.repo
         for p in sorted(workspace.rglob("*")):
-            if p.is_file() and ".osf" not in p.parts:
-                rel = str(p.relative_to(workspace))
-                if _is_noise(rel):
-                    continue
-                orig = repo / rel
-                if not orig.is_file() or orig.read_bytes() != p.read_bytes():
-                    changed.append(rel)
+            if not p.is_file():
+                continue
+            rel_path = p.relative_to(workspace)
+            # The .osf guard is about state files INSIDE the
+            # workspace, so it is tested against the workspace-
+            # relative path — testing the absolute path would hide
+            # every change whenever the workspace itself lives
+            # under a .osf directory (the default layout).
+            if ".osf" in rel_path.parts:
+                continue
+            rel = str(rel_path)
+            if _is_noise(rel):
+                continue
+            orig = repo / rel
+            if not orig.is_file() or orig.read_bytes() != p.read_bytes():
+                changed.append(rel)
         return changed
 
     def _revert_test(self, item: WorkItem, run_id: int, workspace: Path,
@@ -1044,6 +1062,7 @@ TODO (human): review this auto-filed draft before running it.
         self.store.record_check(run_id, "revert-test", check.exit_code,
                                 check.checked_count, not check.passed,
                                 "acceptance must FAIL without the fix")
+        self._index_output(run_id, "checks", "revert-test", check.output)
         log.event("checks", "revert-test",
                   {"acceptance_exit_code": check.exit_code,
                    "checked_count": check.checked_count,
@@ -1051,8 +1070,20 @@ TODO (human): review this auto-filed draft before running it.
                    "proven": not check.passed})
         return not check.passed
 
+    def _index_output(self, run_id: int, stage: str, source: str,
+                      text: str) -> None:
+        """Index one run output for later search (v0.5.2).
+        Best-effort by design: the index is a retrieval aid, never
+        a gate input, so a failure to index must not change a
+        verdict."""
+        try:
+            index_output(self.store, run_id, stage, source, text)
+        except Exception:  # noqa: BLE001 — indexing must never break a run
+            pass
+
     def _critic_review(self, item: WorkItem, workspace: Path, log: "_RunLog",
-                       design_text: str = "") -> list[Finding]:
+                       design_text: str = "",
+                       run_id: int | None = None) -> list[Finding]:
         diff = self._diff_for_critic(workspace)
         prompt = (
             "You are the critic in a software factory. You run on a different "
@@ -1066,6 +1097,17 @@ TODO (human): review this auto-filed draft before running it.
         if design_text:
             prompt += (f"\n## Design (written before the build; check the "
                        f"change against it)\n{design_text}\n")
+        if run_id is not None:
+            # Slices of the check output this run actually produced,
+            # retrieved from the output index — the critic cites
+            # recorded text instead of guessing what the checks
+            # printed. An aid to the review, never a gate input.
+            try:
+                evidence = evidence_for_critic(self.store, run_id)
+            except Exception:  # noqa: BLE001 — evidence must never break a run
+                evidence = ""
+            if evidence:
+                prompt += f"\n{evidence}\n"
         if self._memory_brief:
             prompt += f"\n{self._memory_brief}\n"
         if self.rules_text:
@@ -1125,6 +1167,7 @@ TODO (human): review this auto-filed draft before running it.
             passed, reason, output, checked = False, str(exc), "", 0
         self.store.record_check(run_id, "fixture", 0 if passed else 1,
                                 checked, passed, reason)
+        self._index_output(run_id, "checks", "fixture", output)
         log.event("checks", "fixture",
                   {"passed": passed, "checked_count": checked,
                    "reason": reason, "file": item.fixture})

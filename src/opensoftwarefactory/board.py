@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .errors import StoreError
+from .report import cost_summary
 from .store import Store
 
 COLUMNS = [
@@ -77,6 +78,8 @@ def board_state(store, *, stale_after: float = 120.0, now: float | None = None) 
             "stage": None,
             "last_event_age_seconds": None,
             "cost_usd": None,
+            "tokens": 0,
+            "priced": False,
             "decision": None,
             "factory_problems": 0,
         }
@@ -129,9 +132,15 @@ def board_state(store, *, stale_after: float = 120.0, now: float | None = None) 
             card["last_event_age_seconds"] = float(now - ref_ts)
 
         try:
-            card["cost_usd"] = store.usage_totals(run_id).get("cost_usd")
+            totals = store.usage_totals(run_id)
+            card["cost_usd"] = totals.get("cost_usd")
+            card["tokens"] = (int(totals.get("input_tokens") or 0)
+                              + int(totals.get("output_tokens") or 0))
+            card["priced"] = totals.get("cost_usd") is not None
         except Exception:
             card["cost_usd"] = None
+            card["tokens"] = 0
+            card["priced"] = False
         try:
             card["decision"] = store.latest_decision(run_id)
         except Exception:
@@ -175,7 +184,8 @@ def _card_html(card) -> str:
     age = card.get("last_event_age_seconds")
     age_text = f"{age:.0f}s ago" if isinstance(age, (int, float)) else "—"
     cost = card.get("cost_usd")
-    cost_text = f"${cost:.4f}" if isinstance(cost, (int, float)) else "cost unknown"
+    cost_text = f"${cost:.4f}" if isinstance(cost, (int, float)) else "unpriced"
+    tokens_text = f"{card.get('tokens') or 0} tokens"
     run_link = (
         f'<a href="/run/{card["run_id"]}">run {card["run_id"]}</a>'
         if card.get("run_id") else ""
@@ -192,7 +202,8 @@ def _card_html(card) -> str:
         f"<h3>{_esc(card.get('title'))}</h3>"
         f'<div>{badges}</div>'
         f'<div class="meta">attempts: {_esc(card.get("attempts"))} · '
-        f"last event: {_esc(age_text)} · {_esc(cost_text)}</div>"
+        f"last event: {_esc(age_text)} · {_esc(tokens_text)} · "
+        f"{_esc(cost_text)}</div>"
         f'<div class="meta">{run_link} {_esc(card.get("stage") or "")} '
         f'{_esc(card.get("verdict") or "")}</div>{decide}</article>'
     )
@@ -205,7 +216,7 @@ async function decide(runId, decision){
   refresh();
 }
 function fmtAge(a){return a==null?'—':Math.round(a)+'s ago';}
-function fmtCost(c){return c==null?'cost unknown':'$'+Number(c).toFixed(4);}
+function fmtCost(c){return c==null?'unpriced':'$'+Number(c).toFixed(4);}
 function render(data){
   const root=document.getElementById('board'); root.innerHTML='';
   for(const col of Object.keys(data.columns)){
@@ -217,7 +228,8 @@ function render(data){
       if(card.harness||card.model) h+='<div><span class="badge">'+(card.harness||'')+
         '</span> <span class="badge">'+(card.model||'')+'</span></div>';
       h+='<div class="meta">attempts: '+card.attempts+' · last event: '+
-        fmtAge(card.last_event_age_seconds)+' · '+fmtCost(card.cost_usd)+'</div>';
+        fmtAge(card.last_event_age_seconds)+' · '+(card.tokens||0)+' tokens · '+
+        fmtCost(card.cost_usd)+'</div>';
       if(card.run_id) h+='<div><a href="/run/'+card.run_id+'">run '+card.run_id+'</a></div>';
       if(col==='Needs Human'&&card.run_id){
         h+='<div><button onclick="decide('+card.run_id+',\\'approve\\')">Approve</button> '+
@@ -292,6 +304,20 @@ def _run_page(store, run) -> str:
         f"<li>{_esc(d.get('decision'))} by {_esc(d.get('who'))}: "
         f"{_esc(d.get('note') or '')}</li>" for d in decisions
     )
+    summary = cost_summary(store, run_id)
+    stage_rows = "".join(
+        f"<li>{_esc(s['stage'])}: {s['total_tokens']} tokens "
+        f"({s['calls']} call(s)) — "
+        f"{('$' + format(s['cost_usd'], '.4f')) if s['priced'] else 'unpriced'}</li>"
+        for s in summary["stages"]
+    )
+    money_line = (
+        f"${summary['cost_usd']:.4f} (from configured prices)"
+        if summary["priced"] else
+        "unpriced — money cost unknown, never estimated")
+    cost_html = (
+        f"<p>{summary['total_tokens']} tokens total · cost: {money_line}</p>"
+        f"<ul>{stage_rows}</ul>")
     return (
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
         f"<title>Run {run_id} — {_esc(title)}</title>"
@@ -299,6 +325,7 @@ def _run_page(store, run) -> str:
         f"<h1>{_esc(title)}</h1>"
         f"<h2>Run {run_id}</h2>"
         f"<pre>{_esc(json.dumps(run, indent=2, default=str))}</pre>"
+        f"<h3>Cost summary</h3>{cost_html}"
         f"<h3>Usage</h3><pre>{_esc(json.dumps(totals, indent=2, default=str))}</pre>"
         f"<h3>Timeline</h3><ul>{timeline}</ul>"
         f"<h3>Checks</h3><ul>{checks_html}</ul>"
@@ -363,6 +390,7 @@ class _Handler(BaseHTTPRequestHandler):
             "events": self.store.run_events(run_id),
             "checks": self.store.run_checks(run_id),
             "usage_totals": self.store.usage_totals(run_id),
+            "cost_summary": cost_summary(self.store, run_id),
             "decisions": self.store.decisions_for_run(run_id),
         })
 

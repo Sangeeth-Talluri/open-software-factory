@@ -23,6 +23,37 @@ VERDICT_EMOJI = {
 }
 
 
+def cost_summary(store: Store, run_id: int) -> dict:
+    """A run's cost/usage summary (v0.5.2): tokens by stage, and
+    the money cost when — and only when — every recorded call was
+    priced from configured rates. ``priced`` is False and
+    ``cost_usd`` is None otherwise: the run is *unpriced*, its
+    money cost unknown, never estimated. Shared by the run report
+    and the board so the two surfaces cannot disagree."""
+    totals = store.usage_totals(run_id)
+    stages = []
+    for stage in sorted(totals["by_stage"]):
+        b = totals["by_stage"][stage]
+        stages.append({
+            "stage": stage,
+            "calls": b["calls"],
+            "input_tokens": b["input_tokens"],
+            "output_tokens": b["output_tokens"],
+            "total_tokens": b["input_tokens"] + b["output_tokens"],
+            "cost_usd": b["cost_usd"],
+            "priced": b["cost_usd"] is not None,
+        })
+    return {
+        "stages": stages,
+        "calls": totals["calls"],
+        "input_tokens": totals["input_tokens"],
+        "output_tokens": totals["output_tokens"],
+        "total_tokens": totals["input_tokens"] + totals["output_tokens"],
+        "cost_usd": totals["cost_usd"],
+        "priced": totals["cost_usd"] is not None,
+    }
+
+
 def render_report(store: Store, run_id: int, item: WorkItem,
                   verdict: str, detail: str) -> str:
     run = store.get_run(run_id) or {}
@@ -67,13 +98,26 @@ def render_report(store: Store, run_id: int, item: WorkItem,
                 f"| {u['stage']} | {u['model']} | {u['family']} | "
                 f"{u['input_tokens']} | {u['output_tokens']} | {cost} |"
             )
-        total_cost = (f"${totals['cost_usd']:.4f}" if totals["cost_usd"] is not None
-                      else "unknown (not every model has a configured price)")
+        summary = cost_summary(store, run_id)
+        lines += ["", "**Cost summary (by stage):**", "",
+                  "| Stage | Calls | Input | Output | Total tokens | Cost (USD) |",
+                  "| --- | --- | --- | --- | --- | --- |"]
+        for s in summary["stages"]:
+            scost = (f"{s['cost_usd']:.4f}" if s["cost_usd"] is not None
+                     else "unpriced")
+            lines.append(
+                f"| {s['stage']} | {s['calls']} | {s['input_tokens']} | "
+                f"{s['output_tokens']} | {s['total_tokens']} | {scost} |")
+        if summary["priced"]:
+            money = f"${summary['cost_usd']:.4f} (from configured prices)"
+        else:
+            money = ("unpriced — money cost unknown "
+                     "(not every model has a configured price; never estimated)")
         lines.append("")
         lines.append(
             f"**Totals:** {totals['input_tokens']} input + "
             f"{totals['output_tokens']} output tokens across "
-            f"{totals['calls']} model call(s); estimated cost: {total_cost}.")
+            f"{totals['calls']} model call(s); cost: {money}.")
     proposed = [e["detail"].get("rule") for e in events
                 if e["stage"] == "rules" and e["kind"] == "proposed"]
     proposed = [p for p in proposed if p]
