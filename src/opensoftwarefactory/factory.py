@@ -47,9 +47,9 @@ from .models import Message, ModelError, ModelProvider, ScriptedProvider, provid
 from .notify import notify_event
 from .pr import open_pr
 from .ratchet import Ratchet
-from .rules import load_rules
+from .rules import load_rules, rule_file_warnings
 from .store import Store
-from .tracking import AgentIdentity, TrackRecorder
+from .tracking import AgentIdentity, TrackRecorder, report_factory_problem
 
 DEFAULT_TEST_PATTERNS = ("test_*.py", "*_test.py", "test_*.js", "*_test.go", "*Test.java")
 
@@ -184,6 +184,7 @@ class Factory:
             self._apply_harness_timeouts(self.harness)
         self.store = store or Store(config.state_db)
         self.rules_text = load_rules(config.rules_dir)
+        self.rule_warnings = rule_file_warnings(config.rules_dir)
         self.tracker = self._make_tracker()
         self._memory_brief = ""
         self._memory_ids: list[int] = []
@@ -296,6 +297,7 @@ class Factory:
             new.harness = self.harness
         new.store = Store(self.config.state_db)
         new.rules_text = self.rules_text
+        new.rule_warnings = self.rule_warnings
         new.tracker = new._make_tracker()
         new._memory_brief = ""
         new._memory_ids = []
@@ -457,6 +459,9 @@ class Factory:
                                    {"title": item.title, "areas": item.areas})
                 clone.store.set_item_status(item.id, "failed")
                 clone.tracker.emit(rid, "verdict", "failed", {"detail": detail})
+                report_factory_problem(
+                    clone.store, rid, "environment",
+                    f"run crashed before the pipeline could record it: {detail}")
                 clone.store.finish_run(rid, "failed", None)
                 return RunOutcome(rid, item.id, "failed", 0, None, None, detail)
             except Exception:
@@ -473,6 +478,8 @@ class Factory:
                                       dry_run=1 if self.dry_run else 0)
         log = _RunLog(self.store, run_id, self.tracker)
         log.event("intake", "received", {"title": item.title, "areas": item.areas})
+        for warning in self.rule_warnings:
+            log.event("intake", "rule-warning", {"warning": warning})
         if self.dry_run:
             log.event("intake", "dry-run",
                       {"note": "scripted harness/providers; no side effects "
@@ -573,6 +580,9 @@ class Factory:
             try:
                 design_text = self._design_stage(item, workspace, log)
             except ModelError as exc:
+                report_factory_problem(
+                    self.store, run_id, "other",
+                    f"design stage failed: {exc}", stage="design")
                 return self._finish(run_id, item, "failed", 0, log,
                                     f"design stage failed: {exc}",
                                     workspace=workspace)
@@ -926,6 +936,19 @@ TODO (human): review this auto-filed draft before running it.
             f"Declared touch areas: {', '.join(item.areas)}",
             f"Acceptance check (the factory runs this itself): {item.acceptance}",
         ]
+        budget = getattr(self, "_run_budget", None) or {}
+        caps = []
+        if budget.get("max_tokens"):
+            caps.append(f"at most {budget['max_tokens']} tokens")
+        if budget.get("max_cost_usd"):
+            caps.append(f"at most ${budget['max_cost_usd']:.2f} in model cost")
+        if caps:
+            # State the run's real caps plainly, once: a hard stop
+            # the factory enforces, named so the builder can plan
+            # around it — never a countdown (see promptaudit.py).
+            parts += ["",
+                      "Run budget (a hard stop the factory enforces): "
+                      + " and ".join(caps) + " for this run."]
         if design_text:
             parts += ["", "## Design (from the design stage; design.md in the workspace)",
                       "", design_text]

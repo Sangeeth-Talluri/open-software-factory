@@ -87,6 +87,8 @@ from .store import Store
 
 __all__ = [
     "EXPECTED_OUTCOMES",
+    "CLAIM_BASES",
+    "CLAIM_STATUSES",
     "EvalCase",
     "Suite",
     "classify_outcome",
@@ -99,6 +101,7 @@ __all__ = [
     "providers_scripted",
     "render_scorecard",
     "run_suite",
+    "scorecard_claims",
     "scorecard_from_rows",
     "weakest_decile_mean",
     "SCRIPTED_CAVEAT",
@@ -107,6 +110,15 @@ __all__ = [
 
 EXPECTED_OUTCOMES = ("keep", "reject-revert", "reject-checks", "reject",
                      "human-stop")
+
+# Every claim a scorecard makes carries its basis and its status:
+# the basis says where the claim came from — "read-from-source"
+# (the recorded case rows themselves) or "inferred" (derived from
+# partial data) — and the status says whether the evidence behind
+# it is "complete" or "partial". A partial claim is rendered as
+# PARTIAL and is never presented as a settled result.
+CLAIM_BASES = ("read-from-source", "inferred")
+CLAIM_STATUSES = ("complete", "partial")
 
 SCRIPTED_CAVEAT = (
     "Note: these scores were produced with scripted providers. They "
@@ -618,8 +630,89 @@ def scorecard_from_rows(*, suite_id: str, eval_run_id: int, k: int,
         "scripted_providers": scripted,
         "cases": case_cards,
         "totals": totals,
+        "claims": scorecard_claims(rows, totals),
         "note": SCRIPTED_CAVEAT if scripted else GENERAL_NOTE,
     }
+
+
+def scorecard_claims(rows: list[dict], totals: dict) -> list[dict]:
+    """Label what a scorecard claims, claim by claim.
+
+    Each claim is ``{claim, basis, status, note}``: the basis is
+    ``read-from-source`` when the claim restates the recorded case
+    rows and ``inferred`` when it is derived from partial data;
+    the status is ``complete`` when the evidence behind the claim
+    is whole and ``partial`` when part of it is missing. The rule
+    that matters: a claim whose evidence is incomplete is labelled
+    partial — it is never upgraded to complete because the numbers
+    around it look fine.
+    """
+    claims: list[dict] = []
+
+    missing_verdicts = [r for r in rows if not r.get("verdict")]
+    claims.append({
+        "claim": "verdicts and outcomes",
+        "basis": "read-from-source",
+        "status": "partial" if missing_verdicts else "complete",
+        "note": (f"{len(rows)} recorded case result row(s)"
+                 if not missing_verdicts else
+                 f"{len(missing_verdicts)} of {len(rows)} rep(s) recorded "
+                 "no verdict — their outcomes are not evidence"),
+    })
+
+    keeps = [r for r in rows if r.get("verdict") == "kept"]
+    unverified = [r for r in keeps if r.get("properties_ok") is None]
+    if not keeps:
+        claims.append({
+            "claim": "kept-change properties",
+            "basis": "read-from-source",
+            "status": "complete",
+            "note": "no keeps in this run — nothing to verify",
+        })
+    elif unverified:
+        claims.append({
+            "claim": "kept-change properties",
+            "basis": "inferred",
+            "status": "partial",
+            "note": (f"properties verified for {len(keeps) - len(unverified)} "
+                     f"of {len(keeps)} keep(s); the rest declared no "
+                     "properties or were not verified"),
+        })
+    else:
+        claims.append({
+            "claim": "kept-change properties",
+            "basis": "read-from-source",
+            "status": "complete",
+            "note": f"every keep's declared properties were verified "
+                    f"({len(keeps)} keep(s))",
+        })
+
+    claims.append({
+        "claim": "token totals",
+        "basis": "read-from-source",
+        "status": "complete",
+        "note": f"{totals['tokens']} tokens across {len(rows)} rep(s), "
+                "summed from recorded usage",
+    })
+
+    unpriced = [r for r in rows if r.get("cost_usd") is None]
+    if unpriced:
+        claims.append({
+            "claim": "money cost",
+            "basis": "inferred",
+            "status": "partial",
+            "note": (f"cost unknown for {len(unpriced)} of {len(rows)} "
+                     "rep(s) — money totals are omitted, never estimated"),
+        })
+    else:
+        claims.append({
+            "claim": "money cost",
+            "basis": "read-from-source",
+            "status": "complete",
+            "note": "every rep's model calls were priced",
+        })
+
+    return claims
 
 
 def _fmt_cost(cost) -> str:
@@ -667,6 +760,15 @@ def render_scorecard(card: dict) -> str:
                  f"{_fmt_cost(t['cost_per_resolved_usd'])})")
     lines.append(f"mean attempts: {t['mean_attempts']:.1f} · "
                  f"mean duration: {t['mean_duration_seconds']:.1f}s")
+    claims = card.get("claims") or []
+    if claims:
+        lines.append("")
+        lines.append("claims (basis · status):")
+        for cl in claims:
+            status = ("PARTIAL" if cl["status"] == "partial"
+                      else cl["status"])
+            lines.append(f"  - {cl['claim']} [{cl['basis']} · {status}]"
+                         f" — {cl['note']}")
     lines.append("")
     lines.append(f"  {'case':<26} {'hard':<5} {'expected':<14} {'score':>5}  outcomes")
     for c in card["cases"]:

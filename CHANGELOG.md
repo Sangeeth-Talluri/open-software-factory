@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.5.1 — 2026-12-09
+
+A discipline release: the factory's own prompts, memory, and
+reports get the same treatment the factory gives other people's
+code — audited, labelled, and corrected in place. No pipeline
+behavior changes; every addition is additive (state schema v6).
+
+**Unhobbled prompts, with the gates kept.** A new `promptaudit`
+module scans the prompts and templates the factory ships for the
+anti-patterns that hobble an agent — ALL-CAPS boosters
+(IMPORTANT / MUST / CRITICAL), "double-check your work" rituals,
+mandatory-delegation wording, and token-budget countdowns — and
+the one booster found in the built-in loop's protocol is gone
+(the workspace boundary it enforced stays, in plain words). The
+audit runs in the test suite, so a hobbled prompt cannot come
+back silently. Mechanical verification is untouched: the spec
+gate, the check canary, the revert test, the fixture gate, and
+the eval gate are checks, not rituals, and they stay. Where a
+run has budget caps, the build prompt now states them plainly —
+"Run budget (a hard stop the factory enforces): at most N
+tokens" — a fact about the run, not a countdown.
+`docs/GUARDRAILS.md` names what a simplification pass must never
+strip without a human's sign-off: the human-only list, the
+no-merge rule, the hard resource backstops, the mechanical
+gates, and the domain rules, each with when and why.
+`docs/BACKLOG.md` tracks the one idea deliberately not built —
+a searchable index over tool output — with the gate that would
+justify it: billed cost per successful task must fall.
+
+**Factory problems are reported, not buried.** The tracking
+stream gains a `factory_problem` event kind with fixed
+categories (`missing_file`, `dead_credential`,
+`silent_tool_failure`, `environment`, `other`). A run that
+crashes before the pipeline can record it, and a design stage
+that fails, now leave a structured problem report on the run —
+attributed to the host, never to an agent, never part of the
+verdict — and board cards count a run's factory problems, so a
+run that fought its own tooling reads differently from a run
+whose change failed.
+
+**Memory hygiene.** Episodic memories now carry `provenance`
+(`first-hand` by construction — a record is derived only from
+its own run's recorded facts; relayed content is never written
+back as a memory) and a `corrected_at` stamp. Recording a run
+that already has a record corrects that record in place instead
+of adding a conflicting second row, and a new
+`Store.update_memory` corrects a stored narrative the same way
+(measured facts — tokens, measures, attempts — are not
+rewritable). The digest reports provenance and correction
+counts. The standing rule is unchanged and now stated in the
+memory module: a single run's failure is a decision, not a
+preference — it stays episodic until it repeats past the
+proposal threshold, and even then only as a draft a human
+promotes.
+
+**Eval claims are labelled.** Every scorecard now carries a
+`claims` list: each claim — verdicts and outcomes, kept-change
+properties, token totals, money cost — states its basis
+(`read-from-source` or `inferred`) and its status (`complete`
+or `partial`). A keep whose properties were never verified, or
+a run with unpriced reps, makes the matching claim partial, and
+the rendered scorecard prints it as PARTIAL — a partial finding
+is never presented as a settled result.
+
+**Frontmatter size cap.** Loaders refuse skills and agents
+whose frontmatter exceeds 64 KB, so the factory checks its own
+loadable text against the same cap: a spec whose frontmatter
+crosses it is refused at the spec gate with the size named, and
+rule files over the cap produce a loud warning at factory
+startup and on every run's intake events (the operator's rules
+still load — the warning names the file, its size, and the
+fix).
+
+
 ## 0.5.0 — 2026-11-30
 
 The eval layer: system-level evaluation for the factory itself.

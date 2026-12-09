@@ -149,8 +149,8 @@ class ScriptedHarness(Harness):
 # ----------------------------------------------------------------------
 
 ACTION_PROTOCOL = """\
-You are the build agent inside a software factory. You work ONLY inside
-the current workspace directory. Reply with exactly ONE JSON object per
+You are the build agent inside a software factory. You work inside
+the current workspace directory only. Reply with exactly ONE JSON object per
 turn, no prose around it:
 
   {"action": "read",  "path": "relative/path"}

@@ -11,7 +11,12 @@ runs beat a heartbeat so a working run can be told from a dead one.
 
 Kinds: ``run_started``, ``stage_entered``, ``stage_exited``,
 ``agent_action``, ``check_result``, ``escalation``, ``heartbeat``,
-``human_stop``, ``verdict``.
+``human_stop``, ``verdict``, ``factory_problem``.
+
+A ``factory_problem`` event is the run's structured way to report
+that the *factory itself* — not the change being built — is
+broken: a missing file, a credential that does not work, a tool
+failing silently. See :func:`report_factory_problem`.
 
 The scorecard at the bottom of this module is derived ONLY from
 recorded facts (runs, check results, usage rows, track events). It
@@ -30,6 +35,15 @@ from .store import Store
 KINDS = (
     "run_started", "stage_entered", "stage_exited", "agent_action",
     "check_result", "escalation", "heartbeat", "human_stop", "verdict",
+    "factory_problem",
+)
+
+# Categories for report_factory_problem: what kind of factory-side
+# trouble a run hit. A closed list on purpose — a report an operator
+# cannot classify at a glance is a report that gets ignored.
+PROBLEM_CATEGORIES = (
+    "missing_file", "dead_credential", "silent_tool_failure",
+    "environment", "other",
 )
 
 # (stage, kind) pairs from the pipeline's run log -> tracking kind.
@@ -45,6 +59,7 @@ _KIND_MAP = {
     ("intake", "human-only"): "human_stop",
     ("critic", "review"): "agent_action",
     ("design", "done"): "stage_exited",
+    ("factory", "problem"): "factory_problem",
 }
 
 
@@ -106,6 +121,48 @@ class TrackRecorder:
 
     def heartbeat(self, run_id: int):
         self.store.beat_heartbeat(run_id, self.last_stage)
+
+
+# ----------------------------------------------------------------------
+# Factory-problem reports
+# ----------------------------------------------------------------------
+
+def report_factory_problem(store: Store, run_id: int, category: str,
+                           summary: str, *, detail: dict | None = None,
+                           stage: str = "factory") -> None:
+    """Record that the factory itself misbehaved during a run.
+
+    This is the structured channel for problems with the run's
+    *environment*, as opposed to problems with the change being
+    built (those are check failures and critic findings): a spec or
+    rules file that should exist and does not (``missing_file``), a
+    credential that does not work (``dead_credential``), a tool that
+    failed without surfacing an error (``silent_tool_failure``),
+    other environment trouble (``environment``), or anything else
+    (``other``). The report lands in the run's tracking stream as a
+    ``factory_problem`` event attributed to the host, so the board
+    and `osf track` surface it next to the run it hurt; it never
+    changes the run's verdict by itself.
+    """
+    if category not in PROBLEM_CATEGORIES:
+        raise ValueError(
+            f"unknown factory-problem category {category!r}; expected "
+            f"one of {', '.join(PROBLEM_CATEGORIES)}")
+    payload = {"category": category, "summary": summary}
+    if detail:
+        payload.update(detail)
+    store.log_track_event(run_id, "factory_problem", stage,
+                          harness=HOST.harness, model=None, family=None,
+                          payload=payload)
+
+
+def factory_problems(store: Store, run_id: int) -> list[dict]:
+    """A run's factory-problem reports, oldest first: the payload
+    of each ``factory_problem`` tracking event (category, summary,
+    plus any detail the reporter attached)."""
+    return [dict(ev.get("payload") or {})
+            for ev in store.track_events(run_id)
+            if ev.get("kind") == "factory_problem"]
 
 
 # ----------------------------------------------------------------------

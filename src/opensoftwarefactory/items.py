@@ -40,6 +40,7 @@ from pathlib import Path
 import yaml
 
 from .errors import SpecError
+from .rules import MAX_FRONTMATTER_BYTES, frontmatter_size
 
 __all__ = ["SpecError", "Measure", "WorkItem", "parse_spec", "load_spec",
            "areas_overlap", "items_conflict", "REQUIRED_SECTIONS"]
@@ -117,6 +118,13 @@ def _split_front_matter(text: str) -> tuple[dict, str]:
     end = text.find("\n---", 3)
     if end == -1:
         raise SpecError("front matter opens with --- but never closes")
+    size = frontmatter_size(text)
+    if size > MAX_FRONTMATTER_BYTES:
+        raise SpecError(
+            f"front matter is {size} bytes, over the "
+            f"{MAX_FRONTMATTER_BYTES}-byte loader cap — loaders with a "
+            "frontmatter cap refuse files like this; move the detail "
+            "into the spec body")
     raw = text[3:end]
     try:
         meta = yaml.safe_load(raw) or {}

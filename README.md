@@ -285,7 +285,13 @@ eligible for `osf resume`. `osf track <run-id>` prints the run's
 timeline, `--export json` dumps it for other tools, and
 `--scorecard` aggregates per agent — including *revert-test kills*,
 the count of an agent's changes rejected because their tests passed
-without the fix.
+without the fix. The stream also carries **factory problems**: when
+the factory itself misbehaves mid-run (a design-stage failure, a
+crash before the pipeline could record it), the run records a
+structured `factory_problem` event — category, summary, detail —
+attributed to the host, never to an agent, and never part of the
+verdict. Board cards count them, so a run that struggled with its
+own tooling is visibly different from a run whose change failed.
 
 **Board** (`osf board`) — the same facts as a web page. Columns are
 the pipeline states; cards carry the item, its agent badges,
@@ -307,7 +313,13 @@ gets a *memory brief* — the most relevant records, ranked by shared
 touch-areas, then shared spec keywords, then failure signatures
 this item has hit before — capped at `memory.brief_max_chars` and
 injected into the builder's and the critic's context as evidence,
-not instructions. The run records exactly which memory ids it was
+not instructions. Memories follow four hygiene rules: one record
+per run, corrected in place (never duplicated) when it is wrong;
+every record carries its provenance — `first-hand` when derived
+from the run's own recorded facts; a brief relayed into a later
+run is evidence there, never written back as that run's memory;
+and a single run's failure is a decision, not a preference — it
+stays episodic until it repeats past the proposal threshold. The run records exactly which memory ids it was
 shown, so a brief's influence is auditable after the fact. And when
 one failure signature keeps recurring (`memory.proposal_threshold`,
 default 3 runs), the factory writes a draft rule under
@@ -366,7 +378,13 @@ model call was priced; otherwise it says "unknown". Every
 scorecard carries a **configuration fingerprint** (factory version
 + each case's models, harness, and rules hash); comparisons warn
 when fingerprints differ, because scores from different
-configurations are different measurements, not a trend.
+configurations are different measurements, not a trend. Every
+scorecard also **labels its claims**: each claim — verdicts,
+kept-change properties, token totals, money cost — states its
+basis (`read-from-source` or `inferred`) and its status
+(`complete` or `partial`). A claim whose evidence is incomplete —
+an unpriced rep, a keep whose properties were never verified — is
+rendered PARTIAL, never as a settled result.
 
 **The gate** decides whether a changed configuration may replace
 the baseline, using the keep/revert rule from Microsoft's
@@ -563,6 +581,11 @@ evaluator independently re-grades what the factory produced (see
 
 - [docs/LANDSCAPE.md](docs/LANDSCAPE.md) — 18 OSS projects reviewed
   (verified stars/license/activity) + the gap matrix
+- [docs/GUARDRAILS.md](docs/GUARDRAILS.md) — the never-unhobble
+  list: what a simplification pass must never strip without a
+  human's sign-off
+- [docs/BACKLOG.md](docs/BACKLOG.md) — tracked ideas not yet
+  built, each with the gate that would justify building it
 - [docs/DESIGN.md](docs/DESIGN.md) — architecture, and how each
   practice maps to a feature
 - [docs/RETROSPECTIVE.md](docs/RETROSPECTIVE.md) — the v0.4 audit:

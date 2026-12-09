@@ -18,6 +18,26 @@ read paths built on top of the rows:
   so proposals are never auto-loaded. A human edits a proposal and
   moves it into ``rules/`` to adopt it; the factory never applies
   proposals itself.
+
+Memory hygiene — four rules govern this layer:
+
+- **A one-off is a decision, not a preference.** A single run's
+  failure stays episodic (this layer); it becomes a candidate
+  *standing* rule only as a threshold-gated draft proposal, and a
+  rule only when a human promotes it. Nothing a run did once is
+  treated as how runs should go.
+- **Corrections happen in place.** ``Store.record_memory`` keeps
+  one record per run: re-recording a run corrects its row (and
+  stamps ``corrected_at``) instead of adding a conflicting second
+  row; ``Store.update_memory`` corrects a stored narrative the
+  same way.
+- **Entries carry provenance.** Every record names the harness,
+  model, and family that produced the run, and a ``provenance``
+  of ``first-hand`` (derived from that run's own recorded facts).
+- **Relayed content is not first-hand memory.** A memory brief is
+  relayed *into* later runs as evidence, but brief text is never
+  written back as a memory — memories are recorded only from a
+  run's own events, checks, and usage, by ``record_run_memory``.
 """
 
 from __future__ import annotations
@@ -187,6 +207,11 @@ def collect_memory_record(store, run_id, item, verdict, *,
         "model": model,
         "family": family,
         "verdict": verdict,
+        # Provenance: this record is derived only from the run's
+        # own recorded events, check rows, and usage — first-hand
+        # by construction. Relayed content (a brief, a report)
+        # never becomes a memory; see the module docstring.
+        "provenance": "first-hand",
         "failure_signatures": failure_signatures_for(store, run_id),
         "critic_blocking": critic_blocking,
         "measure_before": measure_before,
@@ -393,22 +418,31 @@ def maybe_write_proposal(store, rules_dir, threshold, record) -> Path | None:
 
 def digest(store) -> dict:
     """Counts over all stored memories: total, by verdict, by
-    harness, and by failure signature (a memory counts once per
+    harness, by provenance, how many records have been corrected
+    in place, and by failure signature (a memory counts once per
     signature it carries)."""
     memories = store.list_memories()
     by_verdict: dict = {}
     by_harness: dict = {}
+    by_provenance: dict = {}
     by_signature: dict = {}
+    corrected = 0
     for memory in memories:
         verdict = memory.get("verdict")
         by_verdict[verdict] = by_verdict.get(verdict, 0) + 1
         harness = memory.get("harness")
         by_harness[harness] = by_harness.get(harness, 0) + 1
+        provenance = memory.get("provenance") or "first-hand"
+        by_provenance[provenance] = by_provenance.get(provenance, 0) + 1
+        if memory.get("corrected_at") is not None:
+            corrected += 1
         for signature in memory.get("failure_signatures") or []:
             by_signature[signature] = by_signature.get(signature, 0) + 1
     return {
         "total": len(memories),
         "by_verdict": by_verdict,
         "by_harness": by_harness,
+        "by_provenance": by_provenance,
+        "corrected": corrected,
         "by_signature": by_signature,
     }

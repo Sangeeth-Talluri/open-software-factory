@@ -48,7 +48,7 @@ from pathlib import Path
 
 from .errors import StoreError
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -185,6 +185,8 @@ CREATE TABLE IF NOT EXISTS memories (
     duration_seconds REAL,
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
+    provenance TEXT NOT NULL DEFAULT 'first-hand',
+    corrected_at REAL,
     created_at REAL NOT NULL
 );
 """
@@ -235,7 +237,8 @@ class Store:
         moving this stamp up. Fresh and migrated databases both end
         at SCHEMA_VERSION; a stamp from the future is left alone.
         v4 adds the runs.dry_run column when missing; v5 adds the
-        eval tables (pure CREATE IF NOT EXISTS, above)."""
+        eval tables (pure CREATE IF NOT EXISTS, above); v6 adds the
+        memories provenance / corrected_at columns when missing."""
         columns = {
             row["name"]
             for row in self.db.execute("PRAGMA table_info(runs)").fetchall()
@@ -243,6 +246,19 @@ class Store:
         if columns and "dry_run" not in columns:
             self.db.execute(
                 "ALTER TABLE runs ADD COLUMN dry_run INTEGER NOT NULL DEFAULT 0"
+            )
+        mem_columns = {
+            row["name"]
+            for row in self.db.execute("PRAGMA table_info(memories)").fetchall()
+        }
+        if mem_columns and "provenance" not in mem_columns:
+            self.db.execute(
+                "ALTER TABLE memories ADD COLUMN provenance "
+                "TEXT NOT NULL DEFAULT 'first-hand'"
+            )
+        if mem_columns and "corrected_at" not in mem_columns:
+            self.db.execute(
+                "ALTER TABLE memories ADD COLUMN corrected_at REAL"
             )
         row = self.db.execute(
             "SELECT value FROM meta WHERE key='schema_version'").fetchone()
@@ -509,25 +525,88 @@ class Store:
     # -- episodic memories (v0.3) ---------------------------------------
     @_guarded
     def record_memory(self, record: dict) -> int:
+        """Persist one run's episodic memory — one record per run.
+
+        Recording a run that already has a record CORRECTS that
+        record in place (and stamps ``corrected_at``) instead of
+        adding a second, conflicting row: a wrong memory is fixed,
+        never duplicated. ``provenance`` defaults to 'first-hand' —
+        the record was derived from the run's own recorded facts;
+        content relayed from elsewhere must say so ('relayed').
+        """
+        values = (
+            record["item_id"], record.get("title", ""),
+            json.dumps(record.get("areas", [])),
+            record.get("spec_gist", ""), record.get("harness"),
+            record.get("model"), record.get("family"), record.get("verdict"),
+            json.dumps(record.get("failure_signatures", [])),
+            json.dumps(record.get("critic_blocking", [])),
+            record.get("measure_before"), record.get("measure_after"),
+            int(record.get("attempts", 0)), record.get("duration_seconds"),
+            int(record.get("input_tokens", 0)),
+            int(record.get("output_tokens", 0)),
+            str(record.get("provenance") or "first-hand"),
+        )
+        existing = self.db.execute(
+            "SELECT id FROM memories WHERE run_id=?",
+            (record["run_id"],)).fetchone()
+        if existing is not None:
+            self.db.execute(
+                "UPDATE memories SET item_id=?, title=?, areas=?, "
+                "spec_gist=?, harness=?, model=?, family=?, verdict=?, "
+                "failure_signatures=?, critic_blocking=?, measure_before=?, "
+                "measure_after=?, attempts=?, duration_seconds=?, "
+                "input_tokens=?, output_tokens=?, provenance=?, "
+                "corrected_at=? WHERE id=?",
+                (*values, time.time(), int(existing["id"])),
+            )
+            self.db.commit()
+            return int(existing["id"])
         cur = self.db.execute(
             "INSERT INTO memories(run_id, item_id, title, areas, spec_gist, harness, "
             "model, family, verdict, failure_signatures, critic_blocking, "
             "measure_before, measure_after, attempts, duration_seconds, "
-            "input_tokens, output_tokens, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (record["run_id"], record["item_id"], record.get("title", ""),
-             json.dumps(record.get("areas", [])),
-             record.get("spec_gist", ""), record.get("harness"),
-             record.get("model"), record.get("family"), record.get("verdict"),
-             json.dumps(record.get("failure_signatures", [])),
-             json.dumps(record.get("critic_blocking", [])),
-             record.get("measure_before"), record.get("measure_after"),
-             int(record.get("attempts", 0)), record.get("duration_seconds"),
-             int(record.get("input_tokens", 0)), int(record.get("output_tokens", 0)),
-             time.time()),
+            "input_tokens, output_tokens, provenance, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (record["run_id"], *values, time.time()),
         )
         self.db.commit()
         return int(cur.lastrowid)
+
+    _MEMORY_CORRECTABLE = ("title", "spec_gist", "verdict",
+                           "failure_signatures", "critic_blocking",
+                           "provenance")
+
+    @_guarded
+    def update_memory(self, memory_id: int, **fields) -> dict | None:
+        """Correct a stored memory in place and stamp
+        ``corrected_at``. Only the narrative fields are correctable
+        (title, spec_gist, verdict, failure_signatures,
+        critic_blocking, provenance) — the measured facts of the
+        run (tokens, measures, attempts) are the run's record and
+        are not rewritten here. Returns the corrected row, or None
+        when no such memory exists."""
+        unknown = set(fields) - set(self._MEMORY_CORRECTABLE)
+        if unknown:
+            raise ValueError(
+                f"memory fields not correctable: {', '.join(sorted(unknown))}")
+        row = self.db.execute(
+            "SELECT id FROM memories WHERE id=?", (memory_id,)).fetchone()
+        if row is None:
+            return None
+        sets, params = [], []
+        for key, value in fields.items():
+            if key in ("failure_signatures", "critic_blocking"):
+                value = json.dumps(value)
+            sets.append(f"{key}=?")
+            params.append(value)
+        sets.append("corrected_at=?")
+        params.append(time.time())
+        params.append(memory_id)
+        self.db.execute(
+            f"UPDATE memories SET {', '.join(sets)} WHERE id=?", params)
+        self.db.commit()
+        return self.get_memory(memory_id)
 
     @staticmethod
     def _memory_row(row) -> dict:

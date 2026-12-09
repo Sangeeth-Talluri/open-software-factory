@@ -78,6 +78,7 @@ def board_state(store, *, stale_after: float = 120.0, now: float | None = None) 
             "last_event_age_seconds": None,
             "cost_usd": None,
             "decision": None,
+            "factory_problems": 0,
         }
         if latest is None:
             column = "Spec Ready" if item.get("spec_path") else "Intake/Draft"
@@ -98,6 +99,8 @@ def board_state(store, *, stale_after: float = 120.0, now: float | None = None) 
         except Exception:
             pass
         card["model"] = _model_from_events(events)
+        card["factory_problems"] = sum(
+            1 for ev in events if ev.get("kind") == "factory_problem")
         if card["model"] is None and last and last.get("model"):
             card["model"] = last["model"]
 
