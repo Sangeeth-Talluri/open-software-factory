@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.5 — 2026-12-10
+
+A model/provider failure in any pipeline stage now ends the run
+terminally instead of leaving the row dangling in `state='running'`.
+Found live building a testbed product: a Gemini free-tier 429 during
+the build stage propagated out of `run_item`, so `osf status` showed
+the run as still running and only `osf resume`'s interruption marking
+would ever close it — a quota death misread as a crash, with the
+error detail lost from the run record. Quota/rate-limit deaths now
+finish as `needs-human` (held for quota reset or billing, no retry
+burning spend against the wall), other model errors as `failed`;
+both record a factory-problem event and the error detail in the
+verdict. Design-stage handling already did this; build/critic stages
+now match. 370 tests.
+
 ## 0.5.4 — 2026-12-10
 
 The money claim completes for Gemini. Prices were config-only, so

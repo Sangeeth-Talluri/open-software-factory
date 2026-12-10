@@ -560,6 +560,25 @@ class Factory:
         try:
             outcome = self._pipeline(item, run_id, workspace, branch, log,
                                      human_approved=human_approved)
+        except ModelError as exc:
+            # A provider failure (quota 429, dead credential, network)
+            # in any stage must end the run terminally — never leave
+            # the row dangling in state='running' for `osf resume` to
+            # misread as an interruption. Quota/rate-limit deaths wait
+            # for a human (quota reset / billing), other model errors
+            # are plain failures. The error detail is recorded, not
+            # swallowed, and no retry burns more spend against a
+            # quota wall.
+            text = str(exc)
+            quota = "429" in text or "quota" in text.lower() \
+                or "rate limit" in text.lower()
+            verdict = "needs-human" if quota else "failed"
+            detail = (f"model quota/rate limit hit — run held for a human: {text[:400]}"
+                      if quota else f"model error: {text[:400]}")
+            report_factory_problem(
+                self.store, run_id, "environment", detail, stage="pipeline")
+            outcome = self._finish(run_id, item, verdict, 0, log, detail,
+                                   workspace=workspace)
         finally:
             self._active_run_id = None
             if cleanup:
