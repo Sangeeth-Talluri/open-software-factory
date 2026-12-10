@@ -5,7 +5,8 @@
 <h1 align="center">OpenSoftwareFactory</h1>
 
 <p align="center">
-  <strong>An open software factory: spec-gated, honestly checked, cross-model reviewed automated code changes — on any model and any agent harness.</strong>
+  <strong>An open software factory: spec-gated, honestly checked, cross-model reviewed automated code changes — on any model and any agent harness.</strong><br>
+  <em>A spec-driven AI coding factory in Python — by Sangeeth Talluri.</em>
 </p>
 
 <p align="center">
