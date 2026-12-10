@@ -312,7 +312,7 @@ def _run_page(store, run) -> str:
         for s in summary["stages"]
     )
     money_line = (
-        f"${summary['cost_usd']:.4f} (from configured prices)"
+        f"${summary['cost_usd']:.4f} (from recorded prices)"
         if summary["priced"] else
         "unpriced — money cost unknown, never estimated")
     cost_html = (

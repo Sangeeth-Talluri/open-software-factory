@@ -799,7 +799,7 @@ def render_scorecard(card: dict) -> str:
             f"{s} {by_stage[s]}" for s in sorted(by_stage)))
     if t["cost_usd"] is None:
         lines.append("cost: unpriced — at least one rep's model calls "
-                     "have no configured price; money cost is unknown, "
+                     "have no known price; money cost is unknown, "
                      "never estimated")
     lines.append(f"mean attempts: {t['mean_attempts']:.1f} · "
                  f"mean duration: {t['mean_duration_seconds']:.1f}s")

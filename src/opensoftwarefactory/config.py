@@ -52,8 +52,9 @@
       enabled: true
       delay_seconds: 0           # re-measure this long after a keep verdict
 
-    prices:                      # USD per 1M tokens; omit a model = cost unknown
+    prices:                      # USD per 1M tokens; overrides the built-in
       gpt-5.1-codex: { input_per_mtok: null, output_per_mtok: null }
+                                 # defaults (prices.py); null = cost unknown
 
     intake:
       github_label: osf
@@ -236,7 +237,8 @@ def validate_config(raw) -> list[str]:
                 problems.append(f"prices.{model_name} must be a mapping with "
                                 "input_per_mtok / output_per_mtok")
                 continue
-            for key in ("input_per_mtok", "output_per_mtok"):
+            for key in ("input_per_mtok", "output_per_mtok",
+                        "cached_input_per_mtok"):
                 v = entry.get(key)
                 if v is not None and not _is_nonneg_number(v):
                     problems.append(f"prices.{model_name}.{key} must be a number or null "
@@ -381,10 +383,23 @@ class FactoryConfig:
         cfg = (self.models_cfg or {}).get("escalate")
         return dict(cfg) if cfg else None
 
+    def price_entry(self, model: str) -> dict | None:
+        """The effective price entry for a model: the ``prices:``
+        entry when factory.yaml has one (config always wins,
+        including deliberate nulls), else the built-in default from
+        prices.py, else None — unpriced, cost unknown."""
+        entry = (self.prices or {}).get(model)
+        if isinstance(entry, dict):
+            return entry
+        from .prices import builtin_price
+        return builtin_price(model)
+
     def price_for(self, model: str) -> tuple[float | None, float | None]:
         """(input, output) USD per 1M tokens for a model; (None, None)
-        when unpriced — cost unknown, never invented."""
-        entry = (self.prices or {}).get(model)
+        when unpriced — cost unknown, never invented. Falls back to
+        the built-in defaults (prices.py) when factory.yaml has no
+        entry for the model."""
+        entry = self.price_entry(model)
         if not isinstance(entry, dict):
             return None, None
         return entry.get("input_per_mtok"), entry.get("output_per_mtok")
@@ -533,8 +548,11 @@ timeouts:                         # seconds; hung stages are killed, not waited 
 #   enabled: true
 #   delay_seconds: 0              # re-measure this long after a keep
 
-# prices:                         # USD per 1M tokens; omit a model = cost unknown
+# prices:                         # USD per 1M tokens; overrides built-in defaults
 #   gpt-5.1-codex: { input_per_mtok: 1.25, output_per_mtok: 10.0 }
+#                                 # Gemini models price from built-in defaults
+#                                 # (prices.py) unless overridden here; a null
+#                                 # rate is a deliberate "cost unknown"
 
 # intake:
 #   github_label: osf

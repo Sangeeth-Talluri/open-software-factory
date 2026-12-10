@@ -361,10 +361,13 @@ retries.
   usage recorders; base providers and (stateless-per-run) harnesses
   are shared, except the builtin loop, which is re-created per clone
   so an escalation swap can't leak across items.
-- **Cost is computed only from configured prices.** A model with no
-  `prices:` entry — or a null per-token price — contributes tokens
-  but no dollars, and any total containing it is reported as
-  "unknown". The factory never estimates a price it wasn't given.
+- **Cost is computed only from recorded prices.** A `prices:` entry
+  in factory.yaml wins; catalogued models fall back to the built-in
+  defaults in `prices.py` (each rate records its source and date).
+  A model in neither place — or a deliberate null per-token price —
+  contributes tokens but no dollars, and any total containing it is
+  reported as "unknown". The factory never estimates a price it
+  wasn't given.
 - **Config validation is structural, not semantic.** `osf validate`
   catches unknown keys, bad types, missing stage models, unknown
   providers/harnesses, and family collisions. It cannot catch a

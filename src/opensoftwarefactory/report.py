@@ -26,7 +26,7 @@ VERDICT_EMOJI = {
 def cost_summary(store: Store, run_id: int) -> dict:
     """A run's cost/usage summary (v0.5.2): tokens by stage, and
     the money cost when — and only when — every recorded call was
-    priced from configured rates. ``priced`` is False and
+    priced from recorded rates. ``priced`` is False and
     ``cost_usd`` is None otherwise: the run is *unpriced*, its
     money cost unknown, never estimated. Shared by the run report
     and the board so the two surfaces cannot disagree."""
@@ -163,10 +163,10 @@ def render_report(store: Store, run_id: int, item: WorkItem,
                 f"| {s['stage']} | {s['calls']} | {s['input_tokens']} | "
                 f"{s['output_tokens']} | {s['total_tokens']} | {scost} |")
         if summary["priced"]:
-            money = f"${summary['cost_usd']:.4f} (from configured prices)"
+            money = f"${summary['cost_usd']:.4f} (from recorded prices)"
         else:
             money = ("unpriced — money cost unknown "
-                     "(not every model has a configured price; never estimated)")
+                     "(not every model has a known price; never estimated)")
         lines.append("")
         lines.append(
             f"**Totals:** {totals['input_tokens']} input + "

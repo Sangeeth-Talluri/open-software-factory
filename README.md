@@ -10,14 +10,14 @@
 </p>
 
 <p align="center">
-  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-355%20passing-brightgreen.svg" alt="Tests: 355 passing"></a>
+  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-368%20passing-brightgreen.svg" alt="Tests: 368 passing"></a>
   <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/coverage-90%25-brightgreen.svg" alt="Coverage: 90%"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+"></a>
 </p>
 
 <p align="center">
-  <em>The tests and coverage badges record a local run — 355 passing, 90% line
+  <em>The tests and coverage badges record a local run — 368 passing, 90% line
   coverage, see <a href="docs/DEMO.md">docs/DEMO.md</a>.
   A GitHub Actions workflow is not in this repo yet, so there is no live CI status to show.</em>
 </p>
@@ -107,8 +107,13 @@ the result harder than most teams check a pull request:
   (`osf ratchet`). A run that starts over budget is refused.
 - **Cost accounting.** Providers report token usage when the API
   returns it; runs record per-stage usage in the state DB and price
-  it from your `prices:` table. Unpriced models report cost as
-  **unknown** — never invented. `osf report` shows the table.
+  it from your `prices:` table, falling back to built-in defaults
+  for catalogued models (the Gemini family ships priced — see
+  `prices.py`, where every rate records its source and date). A
+  `prices:` entry always wins, including a deliberate null.
+  Unpriced models report cost as **unknown** — never invented —
+  and the eval money claim stays labelled PARTIAL until every
+  rep's calls are priced. `osf report` shows the table.
 - **State in one database.** Items, runs, stage events, check
   results, usage, tracking events, decisions, and memories live in
   one SQLite file (WAL mode). A crash loses a process, never a
@@ -177,6 +182,25 @@ osf memory list                       # episodic memories from finished runs
 osf draft "fix the login redirect"    # the build model drafts a spec for editing
 osf fixture record behavior.json --command "python app.py" --inputs inputs.json
 ```
+
+**Choosing models — a zero-cost first run.** The cheapest way to
+try the factory on a real model is Google's free tier:
+`gemini-4-hydrogen` (provider `gemini`, key in `GEMINI_API_KEY`)
+runs the build stage at no cost while you learn the pipeline, and
+its prices are built in, so run reports and eval scorecards price
+completely from the first run. Two honest warnings: Hydrogen's
+thinking level defaults to `high` and thinking tokens bill at the
+output rate, so set the level explicitly rather than inheriting
+the expensive default; and free-tier content may be used to
+improve Google's products, so keep private code on a paid tier or
+a local model. When you move past the trial: `gemini-4-neon` is
+the recommended build-stage tier for coding-agent work,
+`gemini-4-carbon` only for the hardest long-horizon items, and
+`gemini-3.5-flash-lite` stays the cheap critic/judge tier — a
+different family from your builder, as the factory requires.
+(`gemini-3.8-flash` is on introductory pricing through
+2026-12-31, doubling 2027-01-01; the built-in price table
+records that date.)
 
 No API keys handy? Run the offline demos — they drive the full
 pipeline with scripted models and harnesses. `run_demo.py` shows a
@@ -504,7 +528,7 @@ harness, model, or intake source unavailable.
   adapters, the tracking / board / memory layers, and the v0.4
   additions (dependencies, budgets, PR stage, notifications,
   behavior fixtures, doctor, draft, dry-run) are implemented
-  and tested (355 tests, 90% line coverage, including end-to-end
+  and tested (368 tests, 90% line coverage, including end-to-end
   kept/rejected runs and a proven-parallel wave).
 - The eval layer is verified end-to-end on scripted providers:
   the starter suite resolves 5/5 cases (10/10 reps at k=2), the

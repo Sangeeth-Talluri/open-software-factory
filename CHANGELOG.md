@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.5.4 — 2026-12-10
+
+The money claim completes for Gemini. Prices were config-only, so
+a Gemini eval's money claim stayed PARTIAL even though the rates
+are published; now catalogued models price from built-in defaults
+and the claim reads read-from-source · complete. No gate or
+claim-label rule changed — an unpriced model still reports
+PARTIAL/unpriced, never estimated.
+
+**Built-in Gemini price defaults (`prices.py`).** A default price
+table for the current Gemini family — 4-Hydrogen $1.50/$7.50
+(cached input $0.075), 4-Neon $3.00/$15.00 ($0.15), 4-Carbon
+$4.00/$20.00 ($0.20), 3.8 Flash at its introductory $0.75/$3.75
+with the end date recorded (through 2026-12-31, doubling
+2027-01-01), and 3.5 Flash-Lite $0.30/$2.50 ($0.03) — verified
+2026-12-10 against the provider's pricing page, each entry
+carrying its source and date. Thinking tokens bill at the output
+rate, noted in the table; the deprecated 4-Argon is deliberately
+not catalogued. Resolution order is unchanged in spirit: a
+`prices:` entry in factory.yaml always wins, including a
+deliberate null ("cost unknown" stays unknown); the built-in
+table only fills the gap where config is silent. Config entries
+may now also carry `cached_input_per_mtok`. Report, board, and
+scorecard wording follows: costs are "from recorded prices", and
+an unpriced run says the model has "no known price".
+
+**Default-model guidance.** The README quickstart now leads with
+the zero-cost first run — free-tier `gemini-4-hydrogen` — with
+the two honest warnings attached (thinking defaults to `high`
+and bills at the output rate, so set it explicitly; free-tier
+content may be used to improve the provider's products), then
+Neon as the recommended build tier, Carbon only for the hardest
+long-horizon work, and 3.5 Flash-Lite staying the cheap
+critic/judge tier.
+
 ## 0.5.3 — 2026-12-10
 
 A small accounting release: the run report now prices human

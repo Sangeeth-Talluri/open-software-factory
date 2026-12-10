@@ -5,6 +5,6 @@ any agent harness, with honest checks, a revert test, and a critic from
 a different model family.
 """
 
-__version__ = "0.5.3"
+__version__ = "0.5.4"
 
 __all__ = ["__version__"]
