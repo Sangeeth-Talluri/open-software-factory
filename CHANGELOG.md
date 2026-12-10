@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.5.3 — 2026-12-10
+
+A small accounting release: the run report now prices human
+attention next to tokens, and the published test count is
+current again. No pipeline behavior changes; every addition is
+additive.
+
+**Human-attention cost in the run report.** Efficiency is
+accepted work per unit of scarce resource, and human attention
+is one of those resources: a run that saves tokens by exhausting
+its user has only moved the bill. `report.attention_summary`
+counts, from the run's recorded events only — never estimated —
+how many times the run needed a human or used a recorded human
+decision: human-only stops at intake, human-only actions the
+agent requested, recorded approvals (at intake and as an
+override), budget ceilings exceeded, and a needs-human verdict.
+The verdict is not counted twice when the stop that caused it is
+already recorded — that is one time a human was needed, not two
+— and it still counts on its own when no stop event explains it.
+Every run report now carries a "Human attention" section, even
+at zero: "0 human touches" is information.
+
+**Current test count, re-measured coverage.** The README badges
+still said 315 passing / 89% coverage, the v0.5.0 numbers, while
+the suite had grown past them. Re-measured locally for this
+release: 355 tests, 90% line coverage (4,398 statements, 429
+missed; see docs/DEMO.md, where the v0.5.0 transcript stays as
+the historical record it was).
+
 ## 0.5.2 — 2026-12-09
 
 A live-test release: the factory was run end to end against a

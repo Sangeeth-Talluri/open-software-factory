@@ -1,8 +1,26 @@
 # Demo & test results
 
 Everything on this page was produced by actually running the code in
-this repo. Dates: 2026-11-30 (UTC). No output is staged or edited,
-beyond trimming temp-directory paths.
+this repo. Dates: 2026-11-30 (UTC), with the v0.5.3 test-suite
+section below added 2026-12-10. No output is staged or edited,
+beyond trimming temp-directory paths. Older sections stay as the
+recorded runs they were, under their own version headings.
+
+## Test suite — v0.5.3
+
+```
+$ python -m pytest -q
+355 passed in 153.48s (0:02:33)
+```
+
+Line coverage (local run, `coverage run
+--source=src/opensoftwarefactory -m pytest` + `coverage report`,
+source only): **90%** (4,398 statements, 429 missed). One honest
+note: in the coverage run itself, one wall-clock timing test
+(parallel builds must overlap and finish under a bound) exceeded
+its bound under coverage overhead — 354 passed, 1 failed there.
+The same test passes standalone and in the plain full-suite run
+above, which is the run the badges record.
 
 ## Test suite — v0.5.0
 

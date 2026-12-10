@@ -54,6 +54,60 @@ def cost_summary(store: Store, run_id: int) -> dict:
     }
 
 
+# Event kinds that mean a human was needed, or a human decision
+# was used, during a run. ``budget-exceeded`` is the (stage, kind)
+# pair ("budget", "exceeded"); ``needs-human-verdict`` is the
+# ("verdict", "needs-human") pair.
+ATTENTION_KINDS = (
+    "human-only",
+    "human-only-requested",
+    "human-approved",
+    "human-approved-override",
+    "budget-exceeded",
+    "needs-human-verdict",
+)
+
+_ATTENTION_LABELS = {
+    "human-only": "stopped at a human-only action at intake",
+    "human-only-requested": "agent requested a human-only action",
+    "human-approved": "recorded human approval used at intake",
+    "human-approved-override":
+        "recorded human approval covered a requested action",
+    "budget-exceeded": "budget ceiling exceeded; run stopped",
+    "needs-human-verdict": "run ended with a needs-human verdict",
+}
+
+
+def attention_summary(store: Store, run_id: int) -> dict:
+    """A run's human-attention cost (v0.5.3): how many times the
+    run needed a human, or used a recorded human decision.
+
+    Counted only from the run's recorded events — never
+    estimated. ``counts`` carries every kind in
+    ``ATTENTION_KINDS`` (zero when absent). ``total`` is the
+    number of human touches: every counted event, except that a
+    needs-human verdict is not counted again when the human-only
+    stop that caused it is already recorded — that is one time a
+    human was needed, not two. The verdict still counts on its
+    own when no stop event explains it, so a run that ended
+    needing a human never reads as zero-touch. Efficiency is
+    accepted work per unit of scarce resource, and human
+    attention is one of those resources: a run that saves tokens
+    by exhausting its user has only moved the bill."""
+    counts = {kind: 0 for kind in ATTENTION_KINDS}
+    for e in store.run_events(run_id):
+        if e["stage"] == "budget" and e["kind"] == "exceeded":
+            counts["budget-exceeded"] += 1
+        elif e["stage"] == "verdict" and e["kind"] == "needs-human":
+            counts["needs-human-verdict"] += 1
+        elif e["kind"] in counts:
+            counts[e["kind"]] += 1
+    stops = counts["human-only"] + counts["human-only-requested"]
+    total = (sum(counts.values()) - counts["needs-human-verdict"]
+             + (counts["needs-human-verdict"] if stops == 0 else 0))
+    return {"counts": counts, "total": total}
+
+
 def render_report(store: Store, run_id: int, item: WorkItem,
                   verdict: str, detail: str) -> str:
     run = store.get_run(run_id) or {}
@@ -118,6 +172,22 @@ def render_report(store: Store, run_id: int, item: WorkItem,
             f"**Totals:** {totals['input_tokens']} input + "
             f"{totals['output_tokens']} output tokens across "
             f"{totals['calls']} model call(s); cost: {money}.")
+    attention = attention_summary(store, run_id)
+    total = attention["total"]
+    noun = "human touch" if total == 1 else "human touches"
+    lines += ["", "## Human attention", "",
+              f"**{total} {noun}** recorded for this run "
+              "(counted from recorded events only; never estimated)."]
+    for kind in ATTENTION_KINDS:
+        n = attention["counts"][kind]
+        if not n:
+            continue
+        note = ""
+        if kind == "needs-human-verdict" and (
+                attention["counts"]["human-only"]
+                or attention["counts"]["human-only-requested"]):
+            note = " (the stop above; not counted twice)"
+        lines.append(f"- {kind}: {n} — {_ATTENTION_LABELS[kind]}{note}")
     proposed = [e["detail"].get("rule") for e in events
                 if e["stage"] == "rules" and e["kind"] == "proposed"]
     proposed = [p for p in proposed if p]

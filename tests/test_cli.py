@@ -33,7 +33,7 @@ def test_version(capsys):
         main(["--version"])
     except SystemExit as exc:
         assert exc.code == 0
-    assert "0.5.2" in capsys.readouterr().out
+    assert "0.5.3" in capsys.readouterr().out
 
 
 def test_init_scaffolds(tmp_path):

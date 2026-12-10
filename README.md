@@ -9,14 +9,14 @@
 </p>
 
 <p align="center">
-  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-315%20passing-brightgreen.svg" alt="Tests: 315 passing"></a>
-  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/coverage-89%25-brightgreen.svg" alt="Coverage: 89%"></a>
+  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-355%20passing-brightgreen.svg" alt="Tests: 355 passing"></a>
+  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/coverage-90%25-brightgreen.svg" alt="Coverage: 90%"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+"></a>
 </p>
 
 <p align="center">
-  <em>The tests and coverage badges record a local run — 315 passing, 89% line
+  <em>The tests and coverage badges record a local run — 355 passing, 90% line
   coverage, see <a href="docs/DEMO.md">docs/DEMO.md</a>.
   A GitHub Actions workflow is not in this repo yet, so there is no live CI status to show.</em>
 </p>
@@ -169,7 +169,7 @@ osf add specs/fix-slugify.md          # validate + register a work item
 osf run                               # run the pipeline
 osf run --dry-run                     # walk it with scripted stand-ins, no side effects
 osf status                            # what happened, from the state DB
-osf report 1                          # the full run report (incl. usage & cost)
+osf report 1                          # the full run report (incl. usage & cost, human attention)
 osf track                             # agent tracking: runs, timelines, scorecard
 osf board                             # local web board (http://127.0.0.1:8765)
 osf memory list                       # episodic memories from finished runs
@@ -503,7 +503,7 @@ harness, model, or intake source unavailable.
   adapters, the tracking / board / memory layers, and the v0.4
   additions (dependencies, budgets, PR stage, notifications,
   behavior fixtures, doctor, draft, dry-run) are implemented
-  and tested (315 tests, 89% line coverage, including end-to-end
+  and tested (355 tests, 90% line coverage, including end-to-end
   kept/rejected runs and a proven-parallel wave).
 - The eval layer is verified end-to-end on scripted providers:
   the starter suite resolves 5/5 cases (10/10 reps at k=2), the
