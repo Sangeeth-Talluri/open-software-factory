@@ -10,15 +10,14 @@
 </p>
 
 <p align="center">
-  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-368%20passing-brightgreen.svg" alt="Tests: 368 passing"></a>
+  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-395%20passing-brightgreen.svg" alt="Tests: 395 passing"></a>
   <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/coverage-90%25-brightgreen.svg" alt="Coverage: 90%"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+"></a>
 </p>
 
 <p align="center">
-  <em>The tests and coverage badges record a local run — 368 passing, 90% line
-  coverage, see <a href="docs/DEMO.md">docs/DEMO.md</a>.
+  <em>The tests badge records a local run — 395 passing, see <a href="docs/DEMO.md">docs/DEMO.md</a>.
   A GitHub Actions workflow is not in this repo yet, so there is no live CI status to show.</em>
 </p>
 
@@ -113,7 +112,11 @@ the result harder than most teams check a pull request:
   `prices:` entry always wins, including a deliberate null.
   Unpriced models report cost as **unknown** — never invented —
   and the eval money claim stays labelled PARTIAL until every
-  rep's calls are priced. `osf report` shows the table.
+  rep's calls are priced. `osf report` shows the table:
+  per-request cost (one row per recorded model call) and a
+  by-canonical-model summary, where the canonical model name is
+  the same on every host — the same model under two hosts' ids
+  groups as one model instead of splitting by spelling.
 - **State in one database.** Items, runs, stage events, check
   results, usage, tracking events, decisions, and memories live in
   one SQLite file (WAL mode). A crash loses a process, never a
@@ -532,7 +535,7 @@ harness, model, or intake source unavailable.
   adapters, the tracking / board / memory layers, and the v0.4
   additions (dependencies, budgets, PR stage, notifications,
   behavior fixtures, doctor, draft, dry-run) are implemented
-  and tested (390 tests, including end-to-end
+  and tested (395 tests, including end-to-end
   kept/rejected runs and a proven-parallel wave).
 - The eval layer is verified end-to-end on scripted providers:
   the starter suite resolves 5/5 cases (10/10 reps at k=2), the

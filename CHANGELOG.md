@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.5.7 — 2026-12-11
+
+Run reports now meter every request under one model name. The
+same model served by two hosts arrived under two ids
+(`openai/gpt-oss-120b` here, `gpt-oss-120b` there), so per-model
+cost totals split by spelling instead of by model. 395 tests.
+
+**Canonical model name (`models.py`).** New `canonical_model()`:
+lowercase, drop a trailing `:free` price-variant or `:latest`
+default tag, drop the host/origin prefix before the final `/`.
+A router alias whose tail is not a model name (`…/free`) is kept
+whole rather than inventing a model called "free", and size tags
+(`:7b` vs `:32b`) stay distinct. The raw recorded id is always
+kept alongside — the canonical name groups and displays, it never
+replaces the recorded fact.
+
+**Per-request cost + by-canonical-model summary (`report.py`).**
+`cost_summary` gains `requests` (one row per recorded model call:
+stage, raw id, canonical name, family, tokens, that request's
+cost) and `by_model` (calls/tokens/cost grouped by canonical
+name, with the raw ids that fed each group). The report's
+Usage & cost section shows the per-request table with a canonical
+model column, then cost by stage and by canonical model. The
+honesty rule is unchanged and now applies per group: a group
+with any unpriced call reports unpriced, never a partial sum or
+an estimate. README test-count badge refreshed to the measured
+count.
+
 ## 0.5.6 — 2026-12-10
 
 Free-tier providers are first-class kinds, and a provider kind

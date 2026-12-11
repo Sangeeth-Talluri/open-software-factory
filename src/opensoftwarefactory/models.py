@@ -58,6 +58,7 @@ __all__ = [
     "ScriptedProvider",
     "Transport",
     "Usage",
+    "canonical_model",
     "default_family",
     "http_transport",
     "provider_from_config",
@@ -127,6 +128,34 @@ _MODEL_FAMILY_HINTS: tuple[tuple[str, str], ...] = (
     ("command", "cohere"),
     ("claude", "anthropic"),
 )
+
+
+def canonical_model(model: str | None) -> str:
+    """One name for the same model, whichever host served it (v0.5.7).
+
+    The same model arrives under different ids per host —
+    ``openai/gpt-oss-120b`` on one, ``gpt-oss-120b`` on another,
+    ``google/gemma-4-31b-it:free`` on a third — so per-model cost
+    totals split by spelling instead of by model. The canonical
+    form lowercases, drops a trailing ``:free`` price-variant or
+    ``:latest`` default tag (same model, different billing/tag),
+    and drops the host/origin prefix before the final ``/``.
+    A router alias whose tail is not a model name (``…/free``)
+    is kept whole: canonicalising it to ``free`` would invent a
+    model that does not exist. Size/quantisation tags (``:7b``)
+    are kept — they are different models. The raw id is always
+    recorded alongside; this name is for grouping and display,
+    never a replacement for the recorded fact."""
+    name = str(model or "").strip().lower()
+    for suffix in (":free", ":latest"):
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    if "/" in name:
+        tail = name.rsplit("/", 1)[1]
+        if tail and tail != "free":
+            name = tail
+    return name
 
 
 def default_family(kind: str, model: str = "") -> str:

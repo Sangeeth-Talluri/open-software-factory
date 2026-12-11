@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .config import FactoryConfig
 from .items import WorkItem
+from .models import canonical_model
 from .store import Store
 
 VERDICT_EMOJI = {
@@ -24,7 +25,8 @@ VERDICT_EMOJI = {
 
 
 def cost_summary(store: Store, run_id: int) -> dict:
-    """A run's cost/usage summary (v0.5.2): tokens by stage, and
+    """A run's cost/usage summary (v0.5.2; per-request rows and
+    by-canonical-model grouping v0.5.7): tokens by stage, and
     the money cost when — and only when — every recorded call was
     priced from recorded rates. ``priced`` is False and
     ``cost_usd`` is None otherwise: the run is *unpriced*, its
@@ -43,8 +45,56 @@ def cost_summary(store: Store, run_id: int) -> dict:
             "cost_usd": b["cost_usd"],
             "priced": b["cost_usd"] is not None,
         })
+    # Per-request rows and a by-canonical-model grouping (v0.5.7):
+    # each recorded call is one request with its own cost, and the
+    # same model served by two hosts groups under one canonical
+    # name instead of splitting by id spelling. A group's cost is
+    # a number only when every call in it was priced — the same
+    # honesty rule as the run total, applied per group.
+    requests = []
+    by_model: dict[str, dict] = {}
+    for u in store.run_usage(run_id):
+        canon = canonical_model(u["model"])
+        requests.append({
+            "stage": u["stage"],
+            "model": u["model"],
+            "canonical_model": canon,
+            "family": u["family"],
+            "input_tokens": u["input_tokens"],
+            "output_tokens": u["output_tokens"],
+            "total_tokens": u["input_tokens"] + u["output_tokens"],
+            "cost_usd": u["cost_usd"],
+            "priced": u["cost_usd"] is not None,
+        })
+        g = by_model.setdefault(canon, {
+            "canonical_model": canon, "models": set(), "calls": 0,
+            "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
+        })
+        g["models"].add(u["model"])
+        g["calls"] += 1
+        g["input_tokens"] += u["input_tokens"]
+        g["output_tokens"] += u["output_tokens"]
+        if u["cost_usd"] is None:
+            g["cost_usd"] = None
+        elif g["cost_usd"] is not None:
+            g["cost_usd"] += u["cost_usd"]
+    models = []
+    for canon in sorted(by_model):
+        g = by_model[canon]
+        models.append({
+            "canonical_model": canon,
+            "models": sorted(g["models"]),
+            "calls": g["calls"],
+            "input_tokens": g["input_tokens"],
+            "output_tokens": g["output_tokens"],
+            "total_tokens": g["input_tokens"] + g["output_tokens"],
+            "cost_usd": g["cost_usd"],
+            "priced": g["cost_usd"] is not None,
+        })
     return {
         "stages": stages,
+        "requests": requests,
+        "by_model": models,
         "calls": totals["calls"],
         "input_tokens": totals["input_tokens"],
         "output_tokens": totals["output_tokens"],
@@ -143,16 +193,22 @@ def render_report(store: Store, run_id: int, item: WorkItem,
     usage_rows = store.run_usage(run_id)
     if usage_rows:
         totals = store.usage_totals(run_id)
+        summary = cost_summary(store, run_id)
         lines += ["", "## Usage & cost", "",
-                  "| Stage | Model | Family | Input tokens | Output tokens | Cost (USD) |",
-                  "| --- | --- | --- | --- | --- | --- |"]
-        for u in usage_rows:
+                  "Per-request cost — one row per recorded model call. "
+                  "The canonical model name is the same on every host, "
+                  "so one model's requests group together below even "
+                  "when their recorded ids differ.",
+                  "",
+                  "| Stage | Model | Canonical model | Family | Input tokens | Output tokens | Cost (USD) |",
+                  "| --- | --- | --- | --- | --- | --- | --- |"]
+        for u in summary["requests"]:
             cost = f"{u['cost_usd']:.4f}" if u["cost_usd"] is not None else "unknown"
             lines.append(
-                f"| {u['stage']} | {u['model']} | {u['family']} | "
-                f"{u['input_tokens']} | {u['output_tokens']} | {cost} |"
+                f"| {u['stage']} | {u['model']} | {u['canonical_model']} | "
+                f"{u['family']} | {u['input_tokens']} | "
+                f"{u['output_tokens']} | {cost} |"
             )
-        summary = cost_summary(store, run_id)
         lines += ["", "**Cost summary (by stage):**", "",
                   "| Stage | Calls | Input | Output | Total tokens | Cost (USD) |",
                   "| --- | --- | --- | --- | --- | --- |"]
@@ -162,6 +218,16 @@ def render_report(store: Store, run_id: int, item: WorkItem,
             lines.append(
                 f"| {s['stage']} | {s['calls']} | {s['input_tokens']} | "
                 f"{s['output_tokens']} | {s['total_tokens']} | {scost} |")
+        lines += ["", "**Cost summary (by canonical model):**", "",
+                  "| Canonical model | Recorded id(s) | Calls | Input | Output | Total tokens | Cost (USD) |",
+                  "| --- | --- | --- | --- | --- | --- | --- |"]
+        for g in summary["by_model"]:
+            gcost = (f"{g['cost_usd']:.4f}" if g["cost_usd"] is not None
+                     else "unpriced")
+            lines.append(
+                f"| {g['canonical_model']} | {', '.join(g['models'])} | "
+                f"{g['calls']} | {g['input_tokens']} | "
+                f"{g['output_tokens']} | {g['total_tokens']} | {gcost} |")
         if summary["priced"]:
             money = f"${summary['cost_usd']:.4f} (from recorded prices)"
         else:
