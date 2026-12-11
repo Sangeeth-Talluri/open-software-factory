@@ -26,6 +26,19 @@ page): thinking tokens are billed at the output rate, so output
 tokens already include the thinking bill. ``gemini-4-argon`` is
 deliberately absent: it is deprecated and routes to Carbon, so
 cataloguing it would price a model nobody should select.
+
+Free-tier entries (v0.5.6, verified 2026-12; see
+docs/FREE-PROVIDERS.md) price at $0, labelled free-tier, so a
+free-tier run's money claim is read-from-source complete at
+$0.00 rather than PARTIAL. The $0 assumes the free tier: the
+same model id on a paid endpoint needs a ``prices:`` override
+(config always wins, including a deliberate null). Any model id
+ending in ``:free`` — OpenRouter's free-variant suffix — also
+prices at $0. Trial/evaluation-only providers (Cerebras credit,
+NVIDIA developer program, Mistral Experiment, Cohere trial) are
+deliberately not catalogued at $0: their terms are not a
+standing free tier, so their runs stay honestly unpriced unless
+the operator records a price.
 """
 
 from __future__ import annotations
@@ -71,12 +84,82 @@ BUILTIN_PRICES: dict[str, dict] = {
         "note": "Gemini 3.5 Flash-Lite standard rates, "
                 "verified 2026-12-10; thinking billed at output rate",
     },
+    # -- free tier: $0, labelled, verified 2026-12 ------------------
+    "openai/gpt-oss-120b": {
+        "input_per_mtok": 0.0,
+        "output_per_mtok": 0.0,
+        "cached_input_per_mtok": 0.0,
+        "note": "free-tier (Groq free tier, verified 2026-12); "
+                "$0 assumes the free tier — override in prices: "
+                "on a paid endpoint",
+    },
+    "openai/gpt-oss-20b": {
+        "input_per_mtok": 0.0,
+        "output_per_mtok": 0.0,
+        "cached_input_per_mtok": 0.0,
+        "note": "free-tier (Groq free tier, verified 2026-12); "
+                "$0 assumes the free tier — override in prices: "
+                "on a paid endpoint",
+    },
+    "qwen/qwen3.8-27b": {
+        "input_per_mtok": 0.0,
+        "output_per_mtok": 0.0,
+        "cached_input_per_mtok": 0.0,
+        "note": "free-tier (Groq free tier, verified 2026-12); "
+                "$0 assumes the free tier — override in prices: "
+                "on a paid endpoint",
+    },
+    "nvidia/nemotron-3-ultra-550b-a55b:free": {
+        "input_per_mtok": 0.0,
+        "output_per_mtok": 0.0,
+        "cached_input_per_mtok": 0.0,
+        "note": "free-tier (OpenRouter :free variant, "
+                "verified 2026-12); free providers may log prompts",
+    },
+    "google/gemma-4-31b-it:free": {
+        "input_per_mtok": 0.0,
+        "output_per_mtok": 0.0,
+        "cached_input_per_mtok": 0.0,
+        "note": "free-tier (OpenRouter :free variant, "
+                "verified 2026-12); free providers may log prompts",
+    },
+    "openrouter/free": {
+        "input_per_mtok": 0.0,
+        "output_per_mtok": 0.0,
+        "cached_input_per_mtok": 0.0,
+        "note": "free-tier (OpenRouter free router, "
+                "verified 2026-12); free providers may log prompts",
+    },
+    "gpt-oss-120b": {
+        "input_per_mtok": 0.0,
+        "output_per_mtok": 0.0,
+        "cached_input_per_mtok": 0.0,
+        "note": "free-tier (SambaNova free tier, verified 2026-12; "
+                "preview/eval terms); $0 assumes the free tier — "
+                "override in prices: on a paid endpoint",
+    },
 }
 
 
 def builtin_price(model: str) -> dict | None:
     """The built-in price entry for a model, or None when the model
     is not catalogued. Returns a copy — callers cannot mutate the
-    table."""
+    table.
+
+    A model id ending in ``:free`` (OpenRouter's free-variant
+    suffix) prices at $0 free-tier even when not catalogued
+    individually — the suffix itself is the published price. A
+    ``prices:`` entry in config still wins over this, including a
+    deliberate null (see FactoryConfig.price_entry)."""
     entry = BUILTIN_PRICES.get(model)
-    return dict(entry) if entry is not None else None
+    if entry is not None:
+        return dict(entry)
+    if str(model).endswith(":free"):
+        return {
+            "input_per_mtok": 0.0,
+            "output_per_mtok": 0.0,
+            "cached_input_per_mtok": 0.0,
+            "note": "free-tier (OpenRouter :free variant); "
+                    "free providers may log prompts",
+        }
+    return None

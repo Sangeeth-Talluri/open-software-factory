@@ -568,12 +568,14 @@ def cmd_models(args) -> int:
     return 0
 
 
-# Default key env per provider kind — mirrors models.provider_from_config.
+# Default key env per provider kind — derived from
+# models.OPENAI_COMPATIBLE_DEFAULTS so doctor can never drift from
+# what provider_from_config will actually read.
+from .models import OPENAI_COMPATIBLE_DEFAULTS as _OC_DEFAULTS
+
 _KEY_ENV_DEFAULTS = {
-    "openai-compatible": "OPENAI_API_KEY", "openai": "OPENAI_API_KEY",
-    "ollama": "OPENAI_API_KEY", "groq": "OPENAI_API_KEY",
-    "together": "OPENAI_API_KEY", "mistral": "OPENAI_API_KEY",
-    "cohere": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY",
+    **{kind: d["api_key_env"] for kind, d in _OC_DEFAULTS.items()},
+    "anthropic": "ANTHROPIC_API_KEY",
     "gemini": "GEMINI_API_KEY", "google": "GEMINI_API_KEY",
     "azure": "AZURE_OPENAI_API_KEY", "azure-openai": "AZURE_OPENAI_API_KEY",
 }

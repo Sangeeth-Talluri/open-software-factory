@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.5.6 — 2026-12-10
+
+Free-tier providers are first-class kinds, and a provider kind
+now means what it says. Before this release `provider: groq`
+(without an explicit `base_url`) silently defaulted to
+`api.openai.com` with `OPENAI_API_KEY` — same for together,
+mistral, and cohere. Every OpenAI-compatible kind now carries
+its own endpoint and key environment variable as defaults, with
+explicit config still winning. 390 tests.
+
+**New kinds + fixed defaults (`models.py`).** `openrouter`
+(`https://openrouter.ai/api/v1`, `OPENROUTER_API_KEY`),
+`sambanova` (`https://api.sambanova.ai/v1`, `SAMBANOVA_API_KEY`),
+`cerebras` (`https://api.cerebras.ai/v1`, `CEREBRAS_API_KEY`),
+and `nvidia` (`https://integrate.api.nvidia.com/v1`,
+`NVIDIA_API_KEY`) join the existing kinds;
+`groq`/`together`/`mistral`/`cohere` now default to their own
+endpoints and key variables (`GROQ_API_KEY`, `TOGETHER_API_KEY`,
+`MISTRAL_API_KEY`, `COHERE_API_KEY`). The defaults live in one
+table (`OPENAI_COMPATIBLE_DEFAULTS`) that config validation and
+`osf doctor` derive from, so the three surfaces cannot drift.
+Family tags for aggregator hosts are inferred from the model's
+origin (a `gpt-oss` model is family `openai` on any host, a
+`gemma` model is `google`, …), so the cross-family critic rule
+compares origins, not hosts — the same model via two aggregators
+no longer grades itself. An explicit `family:`, `base_url:`, or
+`api_key_env:` (including null) in config always wins; ollama
+keeps its historical `local` family and key behaviour.
+
+**Free-tier prices (`prices.py`).** Groq free models
+(`openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`),
+OpenRouter free models (`nvidia/nemotron-3-ultra-550b-a55b:free`,
+`google/gemma-4-31b-it:free`, `openrouter/free`, and any
+`:free`-suffixed id), and SambaNova's `gpt-oss-120b` price at
+$0, labelled free-tier — a free-tier run's money claim is
+read-from-source complete at $0.00 instead of PARTIAL. The $0
+assumes the free tier; a `prices:` entry still wins, including a
+deliberate null. Trial/evaluation-only providers (Cerebras
+credit, NVIDIA developer program, Mistral Experiment, Cohere
+trial) are deliberately not catalogued at $0.
+
+**429 regression test.** The v0.5.5 quota-death handling is now
+also proven through the real OpenAI-compatible provider and
+builtin harness with a Groq-shaped 429 body: the run ends
+`needs-human` with the error detail recorded, never dangling in
+`running`.
+
+**Docs.** New `docs/FREE-PROVIDERS.md`: the free tiers ranked
+(Groq, OpenRouter, SambaNova, Gemini, then the trial/eval-only
+Cerebras, NVIDIA, Mistral, Cohere) with allowances, card
+requirements, example models, privacy/training and commercial
+terms, working `factory.yaml` stage examples, key setup (own
+account, key via environment or secure connector, never chat or
+repo), and the warnings in one place — Mistral/Gemini train on
+free data, Cohere/NVIDIA are evaluation/prototyping only,
+Cerebras is a card-required 30-day trial. Linked from the README
+quick start and docs list; README test count refreshed.
+
 ## 0.5.5 — 2026-12-10
 
 A model/provider failure in any pipeline stage now ends the run

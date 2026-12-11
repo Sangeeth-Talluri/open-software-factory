@@ -9,9 +9,14 @@ its own family's homework.
 Providers:
 
 - :class:`OpenAICompatibleProvider` — anything that speaks the
-  OpenAI chat-completions API: OpenAI, Groq, Together, Fireworks,
-  a local llama.cpp / vLLM / LM Studio server, and Ollama (via its
-  ``/v1`` endpoint, no key needed).
+  OpenAI chat-completions API: OpenAI, Groq, OpenRouter,
+  SambaNova, Cerebras, NVIDIA NIM, Together, Mistral, Cohere,
+  Fireworks, a local llama.cpp / vLLM / LM Studio server, and
+  Ollama (via its ``/v1`` endpoint, no key needed). Each named
+  kind carries its endpoint and key environment variable as
+  defaults (see ``OPENAI_COMPATIBLE_DEFAULTS`` and
+  docs/FREE-PROVIDERS.md for the free-tier options); explicit
+  config always wins.
 - :class:`AnthropicProvider` — the Anthropic Messages API.
 - :class:`GeminiProvider` — the native Google Gemini API.
 - :class:`AzureOpenAIProvider` — Azure OpenAI deployments.
@@ -40,6 +45,7 @@ from .errors import ModelNotConfigured, ProviderError
 ModelError = ProviderError
 
 __all__ = [
+    "OPENAI_COMPATIBLE_DEFAULTS",
     "AnthropicProvider",
     "AzureOpenAIProvider",
     "Completion",
@@ -52,9 +58,101 @@ __all__ = [
     "ScriptedProvider",
     "Transport",
     "Usage",
+    "default_family",
     "http_transport",
     "provider_from_config",
 ]
+
+# Defaults per OpenAI-compatible provider kind: endpoint, the
+# environment variable the API key is read from, and the family
+# tag used when the model name does not identify its origin (see
+# default_family). Config values always override these. Before
+# v0.5.6 every kind except ollama defaulted to api.openai.com +
+# OPENAI_API_KEY, so `provider: groq` without an explicit base_url
+# silently called OpenAI — the kind now means what it says.
+OPENAI_COMPATIBLE_DEFAULTS: dict[str, dict] = {
+    "openai-compatible": {
+        "base_url": "https://api.openai.com/v1",
+        "api_key_env": "OPENAI_API_KEY", "family": "openai"},
+    "openai": {
+        "base_url": "https://api.openai.com/v1",
+        "api_key_env": "OPENAI_API_KEY", "family": "openai"},
+    "ollama": {
+        "base_url": "http://localhost:11434/v1",
+        "api_key_env": "OPENAI_API_KEY", "family": "local"},
+    "groq": {
+        "base_url": "https://api.groq.com/openai/v1",
+        "api_key_env": "GROQ_API_KEY", "family": "groq"},
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key_env": "OPENROUTER_API_KEY", "family": "openrouter"},
+    "sambanova": {
+        "base_url": "https://api.sambanova.ai/v1",
+        "api_key_env": "SAMBANOVA_API_KEY", "family": "sambanova"},
+    "cerebras": {
+        "base_url": "https://api.cerebras.ai/v1",
+        "api_key_env": "CEREBRAS_API_KEY", "family": "cerebras"},
+    "nvidia": {
+        "base_url": "https://integrate.api.nvidia.com/v1",
+        "api_key_env": "NVIDIA_API_KEY", "family": "nvidia"},
+    "together": {
+        "base_url": "https://api.together.xyz/v1",
+        "api_key_env": "TOGETHER_API_KEY", "family": "together"},
+    "mistral": {
+        "base_url": "https://api.mistral.ai/v1",
+        "api_key_env": "MISTRAL_API_KEY", "family": "mistral"},
+    "cohere": {
+        "base_url": "https://api.cohere.com/compatibility/v1",
+        "api_key_env": "COHERE_API_KEY", "family": "cohere"},
+}
+
+# Model-name fragments that identify a model's origin family,
+# checked in order. Aggregators host other vendors' models: a
+# gpt-oss model is family "openai" on Groq, SambaNova, or anywhere
+# else, so the cross-family critic rule compares origins, not
+# hosts — the same model via two aggregators must not grade
+# itself. An explicit `family:` in config always wins.
+_MODEL_FAMILY_HINTS: tuple[tuple[str, str], ...] = (
+    ("gpt-oss", "openai"),
+    ("gemma", "google"),
+    ("gemini", "google"),
+    ("qwen", "qwen"),
+    ("nemotron", "nvidia"),
+    ("llama", "meta"),
+    ("deepseek", "deepseek"),
+    ("mixtral", "mistral"),
+    ("codestral", "mistral"),
+    ("ministral", "mistral"),
+    ("mistral", "mistral"),
+    ("command", "cohere"),
+    ("claude", "anthropic"),
+)
+
+
+def default_family(kind: str, model: str = "") -> str:
+    """The family a provider kind reports when config sets none.
+
+    For OpenAI-compatible kinds the model name's origin wins over
+    the host (see _MODEL_FAMILY_HINTS), except ollama, which keeps
+    its historical "local" tag. Unknown kinds fall back to
+    "openai", matching the pre-v0.5.6 behaviour.
+    """
+    kind = str(kind).lower()
+    if kind == "anthropic":
+        return "anthropic"
+    if kind in ("gemini", "google"):
+        return "google"
+    if kind == "scripted":
+        return "scripted"
+    if kind in OPENAI_COMPATIBLE_DEFAULTS and kind != "ollama":
+        name = str(model).lower()
+        for fragment, family in _MODEL_FAMILY_HINTS:
+            if fragment in name:
+                return family
+        return OPENAI_COMPATIBLE_DEFAULTS[kind]["family"]
+    if kind == "ollama":
+        return "local"
+    return "openai"
 
 
 @dataclass
@@ -408,17 +506,21 @@ class AzureOpenAIProvider(ModelProvider):
 def provider_from_config(cfg: dict) -> ModelProvider:
     """Build a provider from a factory.yaml stage mapping."""
     kind = str(cfg.get("provider", "openai-compatible")).lower()
-    if kind in ("openai-compatible", "openai", "ollama", "groq", "together",
-                "mistral", "cohere"):
-        base_url = cfg.get("base_url")
-        if kind == "ollama" and not base_url:
-            base_url = "http://localhost:11434/v1"
-        return OpenAICompatibleProvider(
-            model=str(cfg.get("model", "")),
-            family=str(cfg.get("family", "openai" if kind != "ollama" else "local")),
-            base_url=str(base_url or "https://api.openai.com/v1"),
-            api_key_env=cfg.get("api_key_env", "OPENAI_API_KEY"),
+    if kind in OPENAI_COMPATIBLE_DEFAULTS:
+        defaults = OPENAI_COMPATIBLE_DEFAULTS[kind]
+        model = str(cfg.get("model", ""))
+        provider = OpenAICompatibleProvider(
+            model=model,
+            family=str(cfg.get("family") or default_family(kind, model)),
+            base_url=str(cfg.get("base_url") or defaults["base_url"]),
+            # An explicit api_key_env (including null = no key)
+            # wins; only an absent key falls back to the default.
+            api_key_env=(cfg["api_key_env"] if "api_key_env" in cfg
+                         else defaults["api_key_env"]),
         )
+        if kind not in ("openai-compatible", "openai"):
+            provider.name = kind
+        return provider
     if kind == "anthropic":
         return AnthropicProvider(
             model=str(cfg.get("model", "claude-sonnet-4-5")),

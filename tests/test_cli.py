@@ -3,6 +3,7 @@ from pathlib import Path
 
 import yaml
 
+from opensoftwarefactory import __version__
 from opensoftwarefactory.cli import main
 from conftest import GOOD_STRINGTOOLS, REAL_TESTS, spec_text
 
@@ -33,7 +34,9 @@ def test_version(capsys):
         main(["--version"])
     except SystemExit as exc:
         assert exc.code == 0
-    assert "0.5.4" in capsys.readouterr().out
+    # The CLI reports the package version (a hardcoded literal here
+    # went stale at the v0.5.5 bump and failed the suite).
+    assert __version__ in capsys.readouterr().out
 
 
 def test_init_scaffolds(tmp_path):

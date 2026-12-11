@@ -97,7 +97,8 @@ TOP_LEVEL_KEYS = {
 }
 
 PROVIDER_KINDS = {
-    "openai-compatible", "openai", "ollama", "groq", "together",
+    "openai-compatible", "openai", "ollama", "groq", "openrouter",
+    "sambanova", "cerebras", "nvidia", "together",
     "mistral", "cohere", "anthropic", "gemini", "google",
     "azure", "azure-openai", "scripted",
 }
@@ -107,22 +108,19 @@ HARNESS_KINDS = {
     "gemini-cli", "copilot-cli", "openhands",
 }
 
-# Family a provider reports when the config doesn't set one explicitly.
-_DEFAULT_FAMILY = {
-    "anthropic": "anthropic",
-    "gemini": "google",
-    "google": "google",
-    "ollama": "local",
-    "scripted": "scripted",
-}
-
 
 def _effective_family(stage_cfg: dict) -> str:
+    """Family a stage reports when config doesn't set one —
+    mirrors models.provider_from_config exactly (single source:
+    models.default_family), including model-origin inference for
+    aggregator hosts, so validation and runtime cannot disagree
+    about the cross-family rule."""
     fam = stage_cfg.get("family")
     if fam:
         return str(fam)
+    from .models import default_family
     kind = str(stage_cfg.get("provider", "openai-compatible")).lower()
-    return _DEFAULT_FAMILY.get(kind, "openai")
+    return default_family(kind, str(stage_cfg.get("model", "")))
 
 
 def _is_pos_int(v) -> bool:
@@ -503,11 +501,16 @@ rules_dir: rules
 
 models:
   build:
-    provider: openai-compatible   # openai-compatible | anthropic | gemini | azure | scripted
+    provider: openai-compatible   # openai-compatible | openai | ollama |
+                                  # groq | openrouter | sambanova | cerebras |
+                                  # nvidia | together | mistral | cohere |
+                                  # anthropic | gemini | azure | scripted
+                                  # (free-tier options: docs/FREE-PROVIDERS.md)
     model: gpt-5.1-codex
     family: openai
     api_key_env: OPENAI_API_KEY
-    # base_url: https://api.openai.com/v1   # or your Groq/Together/Ollama URL
+    # base_url: https://api.openai.com/v1   # named kinds default to their
+    # own endpoint + key env; set base_url/api_key_env only to override
   critic:
     provider: anthropic           # must be a DIFFERENT family from build
     model: claude-sonnet-4-5
@@ -550,8 +553,9 @@ timeouts:                         # seconds; hung stages are killed, not waited 
 
 # prices:                         # USD per 1M tokens; overrides built-in defaults
 #   gpt-5.1-codex: { input_per_mtok: 1.25, output_per_mtok: 10.0 }
-#                                 # Gemini models price from built-in defaults
-#                                 # (prices.py) unless overridden here; a null
+#                                 # Gemini models and free-tier models price
+#                                 # from built-in defaults (prices.py; free
+#                                 # tier = $0) unless overridden here; a null
 #                                 # rate is a deliberate "cost unknown"
 
 # intake:

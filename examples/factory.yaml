@@ -10,11 +10,15 @@ rules_dir: rules
 
 models:
   build:
-    # Any OpenAI-compatible endpoint: OpenAI, Groq, Together, Mistral,
-    # Cohere, a local vLLM/llama.cpp server — or Ollama (provider:
-    # ollama, no key). Native adapters also exist for Anthropic,
-    # Google Gemini (provider: gemini), and Azure OpenAI
-    # (provider: azure, needs base_url + deployment as model).
+    # Any OpenAI-compatible endpoint. Named kinds carry their own
+    # endpoint + key env defaults: openai, groq, openrouter,
+    # sambanova, cerebras, nvidia, together, mistral, cohere — or
+    # Ollama (provider: ollama, no key) and openai-compatible with
+    # an explicit base_url for anything else. Free-tier options
+    # and terms: docs/FREE-PROVIDERS.md. Native adapters also
+    # exist for Anthropic, Google Gemini (provider: gemini), and
+    # Azure OpenAI (provider: azure, needs base_url + deployment
+    # as model).
     provider: openai-compatible
     model: gpt-5.1-codex
     family: openai

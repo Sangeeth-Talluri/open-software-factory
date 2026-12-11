@@ -200,7 +200,11 @@ the recommended build-stage tier for coding-agent work,
 different family from your builder, as the factory requires.
 (`gemini-3.8-flash` is on introductory pricing through
 2026-12-31, doubling 2027-01-01; the built-in price table
-records that date.)
+records that date.) Other free tiers work too — Groq,
+OpenRouter `:free` models, and SambaNova are provider kinds
+with endpoints, key variables, and $0 pricing built in; see
+[docs/FREE-PROVIDERS.md](docs/FREE-PROVIDERS.md) for the ranked
+comparison, allowances, and the privacy/terms warnings.
 
 No API keys handy? Run the offline demos — they drive the full
 pipeline with scripted models and harnesses. `run_demo.py` shows a
@@ -528,7 +532,7 @@ harness, model, or intake source unavailable.
   adapters, the tracking / board / memory layers, and the v0.4
   additions (dependencies, budgets, PR stage, notifications,
   behavior fixtures, doctor, draft, dry-run) are implemented
-  and tested (368 tests, 90% line coverage, including end-to-end
+  and tested (390 tests, including end-to-end
   kept/rejected runs and a proven-parallel wave).
 - The eval layer is verified end-to-end on scripted providers:
   the starter suite resolves 5/5 cases (10/10 reps at k=2), the
@@ -606,6 +610,10 @@ evaluator independently re-grades what the factory produced (see
 
 - [docs/LANDSCAPE.md](docs/LANDSCAPE.md) — 18 OSS projects reviewed
   (verified stars/license/activity) + the gap matrix
+- [docs/FREE-PROVIDERS.md](docs/FREE-PROVIDERS.md) — free-tier
+  model providers ranked (Groq, OpenRouter, SambaNova, …):
+  allowances, card requirements, privacy/training and
+  commercial terms, working `factory.yaml` examples, setup
 - [docs/GUARDRAILS.md](docs/GUARDRAILS.md) — the never-unhobble
   list: what a simplification pass must never strip without a
   human's sign-off
