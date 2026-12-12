@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.5.8 — 2026-12-12
+
+Run reports now carry a change-restraint section: reuse first,
+smallest change that works — measured by whether the risky
+logic a change touches ships with a test, not by lines added.
+403 tests.
+
+**Restraint report (`restraint.py`).** New pure function
+`analyze_diff(diff_text)`: files changed, lines added/removed,
+test files touched, and risky areas touched (auth,
+payment/money, deletion, migration/schema, concurrency,
+untrusted-input parsing, secrets/credentials) by small
+documented path/keyword heuristics over the unified diff.
+Test files and prose never mark a risky area; a deleted file
+marks deletion. The verdict is a warning — "risky logic changed
+without a test change" — or "ok". It is a report for the human
+and context for the critic, never a blocking gate: the
+mechanical verify gates decide exactly as before. Honest
+limits: heuristic, not proof — a keyword can be a comment, a
+touched test file may not test the risky line, and binary files
+count as changed with no lines.
+
+**Wiring (`factory.py`, `report.py`).** At critic time the
+factory builds a plain unified diff of the change (tracked diff
+plus untracked new files rendered as new-file diffs, so a new
+test file counts; copy mode diffs against the source repo),
+records the restraint report as a run event, and shows the
+critic a one-paragraph summary labelled heuristic. The run
+report renders it as a "Change restraint" section when present.
+No model call is added.
+
 ## 0.5.7 — 2026-12-11
 
 Run reports now meter every request under one model name. The

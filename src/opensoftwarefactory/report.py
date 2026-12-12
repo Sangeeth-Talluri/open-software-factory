@@ -254,6 +254,30 @@ def render_report(store: Store, run_id: int, item: WorkItem,
                 or attention["counts"]["human-only-requested"]):
             note = " (the stop above; not counted twice)"
         lines.append(f"- {kind}: {n} — {_ATTENTION_LABELS[kind]}{note}")
+    # Change restraint (v0.5.8): the deterministic risky-logic /
+    # test report recorded when the critic saw the diff. A
+    # warning for the human, never a gate; heuristic, not proof.
+    restraint = [e["detail"] for e in events
+                 if e["stage"] == "restraint" and e["kind"] == "report"]
+    if restraint:
+        r = restraint[-1]
+        lines += ["", "## Change restraint", "",
+                  f"**{r.get('verdict', 'ok')}** — {r.get('message', '')} "
+                  "(deterministic path/keyword heuristic over the diff; "
+                  "a warning, not a gate, and not proof).",
+                  "",
+                  f"- Files changed: {r.get('file_count', 0)} "
+                  f"(+{r.get('lines_added', 0)} / "
+                  f"-{r.get('lines_removed', 0)} lines)"
+                  + (f"; deleted: {', '.join(r['files_deleted'])}"
+                     if r.get("files_deleted") else ""),
+                  f"- Test files touched: "
+                  + (", ".join(r["test_files"]) if r.get("test_files")
+                     else "none")]
+        for area, paths in (r.get("risky_areas") or {}).items():
+            lines.append(f"- Risky area **{area}**: {', '.join(paths)}")
+        if not r.get("risky_areas"):
+            lines.append("- Risky areas touched: none detected")
     proposed = [e["detail"].get("rule") for e in events
                 if e["stage"] == "rules" and e["kind"] == "proposed"]
     proposed = [p for p in proposed if p]

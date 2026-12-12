@@ -48,6 +48,7 @@ from .notify import notify_event
 from .outputs import evidence_for_critic, index_output
 from .pr import open_pr
 from .ratchet import Ratchet
+from .restraint import analyze_diff
 from .rules import load_rules, rule_file_warnings
 from .store import Store
 from .tracking import AgentIdentity, TrackRecorder, report_factory_problem
@@ -1104,6 +1105,12 @@ TODO (human): review this auto-filed draft before running it.
                        design_text: str = "",
                        run_id: int | None = None) -> list[Finding]:
         diff = self._diff_for_critic(workspace)
+        # Change restraint (v0.5.8): deterministic risky-logic /
+        # test report over the same change. Recorded for the run
+        # report and shown to the critic as context — a warning,
+        # never a gate; the mechanical gates above decide.
+        restraint = analyze_diff(self._diff_for_restraint(workspace))
+        log.event("restraint", "report", restraint)
         prompt = (
             "You are the critic in a software factory. You run on a different "
             "model family from the builder on purpose. Review the change "
@@ -1112,6 +1119,16 @@ TODO (human): review this auto-filed draft before running it.
             "Blocking = correctness, security, data loss, or a mechanism with "
             "no test that would catch it breaking. Everything else is advisory.\n\n"
             f"## Spec\n{item.spec_text}\n\n## Change (diff / new files)\n{diff}\n"
+        )
+        prompt += (
+            "\n## Change restraint (deterministic heuristic, not proof)\n"
+            f"{restraint['file_count']} file(s), "
+            f"+{restraint['lines_added']}/-{restraint['lines_removed']} "
+            f"lines; test files touched: "
+            f"{', '.join(restraint['test_files']) or 'none'}; "
+            f"risky areas: "
+            f"{', '.join(restraint['risky_areas']) or 'none detected'}; "
+            f"verdict: {restraint['message']}.\n"
         )
         if design_text:
             prompt += (f"\n## Design (written before the build; check the "
@@ -1152,6 +1169,66 @@ TODO (human): review this auto-filed draft before running it.
                 except (UnicodeDecodeError, OSError):
                     pass
         return "\n".join(chunks)[:30000] or "(no textual change detected)"
+
+    def _diff_for_restraint(self, workspace: Path) -> str:
+        """A plain unified diff of the change, for the restraint
+        report. Unlike the critic bundle this carries no appended
+        file contents, and untracked new files — invisible to
+        ``git diff HEAD``, and exactly where a new test file
+        lives — are rendered as new-file diffs so they count."""
+        code, out = _git(workspace, "diff", "HEAD")
+        if code == 0:
+            chunks = [out] if out.strip() else []
+            _, status = _git(workspace, "status", "--porcelain",
+                             "--untracked-files=all")
+            for line in status.splitlines():
+                if not line.startswith("?? "):
+                    continue
+                rel = line[3:].strip()
+                if _is_noise(rel):
+                    continue
+                p = workspace / rel
+                if not p.is_file():
+                    continue
+                try:
+                    body = p.read_text(encoding="utf-8")
+                except (UnicodeDecodeError, OSError):
+                    # Binary/unreadable: still a changed file.
+                    chunks.append(f"diff --git a/{rel} b/{rel}\n"
+                                  f"--- /dev/null\n+++ b/{rel}\n")
+                    continue
+                added = "\n".join("+" + ln for ln in body.splitlines())
+                chunks.append(f"diff --git a/{rel} b/{rel}\n"
+                              f"--- /dev/null\n+++ b/{rel}\n"
+                              f"@@ -0,0 +1 @@\n{added}\n")
+            return "\n".join(chunks)
+        # Copy mode (no git): diff each changed file against the
+        # source repo; a file with no source counterpart is new.
+        import difflib
+        chunks = []
+        for rel in self._workspace_changes(workspace):
+            p = workspace / rel
+            if not p.is_file():
+                chunks.append(f"diff --git a/{rel} b/{rel}\n"
+                              f"--- a/{rel}\n+++ /dev/null\n")
+                continue
+            try:
+                new = p.read_text(encoding="utf-8").splitlines()
+            except (UnicodeDecodeError, OSError):
+                chunks.append(f"diff --git a/{rel} b/{rel}\n"
+                              f"--- a/{rel}\n+++ b/{rel}\n")
+                continue
+            src = self.config.repo / rel
+            old = []
+            if src.is_file():
+                try:
+                    old = src.read_text(encoding="utf-8").splitlines()
+                except (UnicodeDecodeError, OSError):
+                    old = []
+            chunks.extend(difflib.unified_diff(
+                old, new, fromfile=f"a/{rel}", tofile=f"b/{rel}",
+                lineterm=""))
+        return "\n".join(chunks)
 
     def _keep(self, item: WorkItem, run_id: int, workspace: Path,
               branch: str | None, log: "_RunLog") -> str | None:
