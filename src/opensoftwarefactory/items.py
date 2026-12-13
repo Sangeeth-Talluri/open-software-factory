@@ -41,6 +41,7 @@ import yaml
 
 from .errors import SpecError
 from .rules import MAX_FRONTMATTER_BYTES, frontmatter_size
+from .sanitize import sanitize_untrusted_text
 
 __all__ = ["SpecError", "Measure", "WorkItem", "parse_spec", "load_spec",
            "areas_overlap", "items_conflict", "REQUIRED_SECTIONS"]
@@ -98,6 +99,10 @@ class WorkItem:
     budget_tokens: int | None = None
     budget_cost_usd: float | None = None
     fixture: str | None = None
+    # Invisible Unicode stripped from the spec at load, by kind
+    # (see sanitize.py). Empty for a clean spec; non-empty means
+    # the file carried hidden characters and the strip is on record.
+    sanitized: dict[str, int] = field(default_factory=dict)
 
     @property
     def what(self) -> str:
@@ -164,6 +169,7 @@ def _extract_title(body: str, meta: dict) -> str:
 
 def parse_spec(text: str, source_path: str | None = None) -> WorkItem:
     """Parse and validate a spec. Raises SpecError on any problem."""
+    text, sanitized = sanitize_untrusted_text(text)
     meta, body = _split_front_matter(text)
     sections = _extract_sections(body)
 
@@ -259,6 +265,7 @@ def parse_spec(text: str, source_path: str | None = None) -> WorkItem:
         budget_tokens=budget_tokens,
         budget_cost_usd=budget_cost,
         fixture=str(fixture).strip() if fixture else None,
+        sanitized=sanitized,
     )
 
 

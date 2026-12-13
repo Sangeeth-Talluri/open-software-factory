@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.9 — 2026-12-13
+
+Invisible Unicode is stripped from spec text at load: hidden
+instructions never reach a prompt, and the strip is on record.
+407 tests.
+
+**Sanitizer (`sanitize.py`).** `sanitize_untrusted_text` removes
+Unicode tag characters (U+E0000–U+E007F), bidi controls
+(U+202A–202E, U+2066–2069), zero-width characters
+(U+200B–200D, U+FEFF), and soft hyphens, returning the clean
+text plus strip counts by kind. `parse_spec` runs it at the one
+choke point where spec text enters the factory, before front
+matter is split, and the counts land on `WorkItem.sanitized` —
+empty for a clean spec, non-empty means the file carried hidden
+characters. Honest limit: this closes the invisible-character
+vector only; visible-text injection remains what the spec gate
+and human review are for. No gate behaviour changes.
+
 ## 0.5.8 — 2026-12-12
 
 Run reports now carry a change-restraint section: reuse first,
