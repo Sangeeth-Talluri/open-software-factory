@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.5.10 — 2026-12-14
+
+Invisible-Unicode sanitization now covers intake too: outside
+text is stripped before it is written into a draft spec, and the
+strip is on record in the draft. 411 tests.
+
+**Intake sanitization (`intake.py`).** Every outside string an
+intake source writes into a draft skeleton — issue title, body,
+and URL; the quoted check command and its output tail; oversized
+file paths — passes through `sanitize_untrusted_text` once at the
+source, and `_write_draft` re-sanitizes everything it writes as a
+second line of defence (clean text strips nothing, so counts are
+never doubled). When anything was stripped, the draft carries a
+visible intake note with the counts by kind, the returned
+`DraftItem` gains a `sanitized` counts field, and its `evidence`
+carries the same note. Clean sources produce byte-identical
+drafts with no note. Honest limits: the invisible-character
+vector only, as before — visible-text injection in an issue body
+remains what the spec gate and human review are for; and a file
+path that carried hidden characters is written in its stripped
+form, so the human completing that draft must re-check the
+`areas` path against the real file. No gate behaviour changes.
+
 ## 0.5.9 — 2026-12-13
 
 Invisible Unicode is stripped from spec text at load: hidden

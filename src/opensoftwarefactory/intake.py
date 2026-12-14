@@ -17,6 +17,13 @@ module implements that noticing, deterministically:
   stubs — so the spec gate in :func:`opensoftwarefactory.items.parse_spec`
   refuses them until a human fills them in. That refusal is the
   point: an intake draft is a suggestion, not an instruction.
+- **Outside text is sanitized before it is written.** Issue
+  titles/bodies, check output, and file paths can carry invisible
+  Unicode that hides instructions from the human completing the
+  draft, so every outside string passes through
+  :func:`opensoftwarefactory.sanitize.sanitize_untrusted_text`
+  first. Strip counts are noted in the draft and on the returned
+  :class:`DraftItem` — visible, never silent.
 """
 
 from __future__ import annotations
@@ -24,12 +31,13 @@ from __future__ import annotations
 import json
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 from .checks import run_command
 from .errors import IntakeError, IntakeUnavailable
+from .sanitize import sanitize_untrusted_text
 
 # A command runner with the same shape as checks.run_command:
 # (argv, cwd, timeout) -> (exit_code | None, combined_output).
@@ -49,6 +57,31 @@ class DraftItem:
     source: str  # "github" | "ci" | "size"
     spec_path: Path
     evidence: str
+    # Invisible-Unicode strip counts by kind for the outside text
+    # behind this draft; empty when the source text was clean.
+    sanitized: dict[str, int] = field(default_factory=dict)
+
+
+def _clean(text: str, counts: dict[str, int]) -> str:
+    """Sanitize one outside string, merging its strip counts."""
+    clean, stripped = sanitize_untrusted_text(text)
+    for kind, n in stripped.items():
+        counts[kind] = counts.get(kind, 0) + n
+    return clean
+
+
+def _strip_note(counts: dict[str, int]) -> str:
+    if not counts:
+        return ""
+    detail = ", ".join(f"{kind}: {counts[kind]}" for kind in sorted(counts))
+    return f"Invisible Unicode stripped at intake ({detail})."
+
+
+def _with_note(evidence: str, counts: dict[str, int]) -> str:
+    note = _strip_note(counts)
+    if not note:
+        return evidence
+    return f"{evidence} — {note}" if evidence else note
 
 
 def _slugify(text: str, *, fallback: str, max_len: int = 40) -> str:
@@ -71,10 +104,19 @@ def _write_draft(
     areas: list[str],
     what: str,
     evidence: str,
-) -> Path | None:
-    """Write one draft spec skeleton. Returns the path, or None when
-    a file with that name already exists (drafts are never
-    overwritten — a human may already be editing the earlier one).
+    sanitized: dict[str, int] | None = None,
+) -> tuple[Path | None, dict[str, int]]:
+    """Write one draft spec skeleton. Returns ``(path, counts)``,
+    with ``path`` None when a file with that name already exists
+    (drafts are never overwritten — a human may already be editing
+    the earlier one).
+
+    Everything written passes through the invisible-Unicode
+    sanitizer here as a second line of defence (callers sanitize
+    each outside string once, at the source, and pass those counts
+    in via ``sanitized``; re-sanitizing clean text strips nothing,
+    so counts are never doubled). When anything was stripped, the
+    draft carries a visible intake note with the counts.
 
     The skeleton is deliberately incomplete: unless the caller
     prefilled a field with real content, ``acceptance`` stays
@@ -82,13 +124,25 @@ def _write_draft(
     stubs, so :func:`opensoftwarefactory.items.parse_spec` refuses
     the draft until a human completes it.
     """
+    counts = dict(sanitized or {})
+    item_id = _clean(item_id, counts)
+    title = _clean(title, counts)
+    areas = [_clean(a, counts) for a in areas]
+    what = _clean(what, counts)
+    _clean(evidence, counts)  # evidence is returned, not written
     specs_dir.mkdir(parents=True, exist_ok=True)
     path = specs_dir / filename
     if path.exists():
-        return None
+        return None, counts
     areas_yaml = ", ".join(
         a if a == "TODO" else _yaml_scalar(a) for a in areas
     )
+    note = _strip_note(counts)
+    if note:
+        what = (
+            f"{what}\n\n> Intake note: {note} "
+            "Review the source before completing this draft."
+        )
     text = f"""\
 ---
 id: {item_id}
@@ -112,7 +166,7 @@ TODO
 TODO
 """
     path.write_text(text, encoding="utf-8")
-    return path
+    return path, counts
 
 
 def intake_github(
@@ -158,15 +212,17 @@ def intake_github(
         if not isinstance(issue, dict):
             continue
         number = issue.get("number")
-        title = str(issue.get("title") or "").strip() or f"Issue {number}"
-        body = str(issue.get("body") or "").strip()
-        url = str(issue.get("url") or "")
+        counts: dict[str, int] = {}
+        title = _clean(str(issue.get("title") or ""), counts).strip() \
+            or f"Issue {number}"
+        body = _clean(str(issue.get("body") or ""), counts).strip()
+        url = _clean(str(issue.get("url") or ""), counts).strip()
         item_id = f"gh-{number}"
         slug = _slugify(title, fallback=f"issue-{number}")
         what = body or title
         if url:
             what = f"{what}\n\nSource: {url}"
-        path = _write_draft(
+        path, counts = _write_draft(
             specs_dir,
             f"gh-{number}-{slug}.md",
             item_id,
@@ -174,12 +230,14 @@ def intake_github(
             ["TODO"],
             what,
             url,
+            sanitized=counts,
         )
         if path is None:
             continue  # draft already exists — leave the human's copy alone
         drafts.append(
             DraftItem(id=item_id, title=title, source="github",
-                      spec_path=path, evidence=url)
+                      spec_path=path, evidence=_with_note(url, counts),
+                      sanitized=counts)
         )
     return drafts
 
@@ -208,7 +266,12 @@ def intake_ci(
     if code == 0:
         return []
 
-    tail = output[-1500:]
+    counts: dict[str, int] = {}
+    # The command runs exactly as configured; only the copies
+    # written into the draft (command quote, output tail) are
+    # sanitized, with any strip noted.
+    shown_command = _clean(command, counts)
+    tail = _clean(output[-1500:], counts)
     filename = "ci-failing-check.md"
     n = 2
     while (specs_dir / filename).exists():
@@ -216,19 +279,21 @@ def intake_ci(
         n += 1
     title = "Fix failing CI check"
     what = (
-        f"The check command `{command}` failed"
+        f"The check command `{shown_command}` failed"
         + (f" with exit code {code}." if code is not None
            else " (the command could not be run).")
         + f"\n\nOutput (tail):\n\n```\n{tail}\n```"
     )
-    path = _write_draft(
-        specs_dir, filename, "ci-failing-check", title, ["TODO"], what, tail
+    path, counts = _write_draft(
+        specs_dir, filename, "ci-failing-check", title, ["TODO"], what,
+        tail, sanitized=counts,
     )
     if path is None:  # pragma: no cover - filename was just checked free
         return []
     return [
         DraftItem(id="ci-failing-check", title=title, source="ci",
-                  spec_path=path, evidence=tail)
+                  spec_path=path, evidence=_with_note(tail, counts),
+                  sanitized=counts)
     ]
 
 
@@ -266,6 +331,12 @@ def intake_size(
 
     drafts: list[DraftItem] = []
     for count, rel, _fpath in oversized:
+        # A file path is outside text too: sanitize it once and
+        # derive title/areas/evidence from the clean copy, so a
+        # hidden character in a name is stripped and noted rather
+        # than carried into the draft.
+        counts: dict[str, int] = {}
+        rel = _clean(rel, counts)
         slug = _slugify(rel, fallback="file")
         item_id = f"size-{slug}"
         title = f"Split oversized file {rel}"
@@ -278,14 +349,16 @@ def intake_size(
             "modules/files and keep the existing public surface "
             "working exactly as before."
         )
-        path = _write_draft(
-            specs_dir, f"size-{slug}.md", item_id, title, [rel], what, evidence
+        path, counts = _write_draft(
+            specs_dir, f"size-{slug}.md", item_id, title, [rel], what,
+            evidence, sanitized=counts,
         )
         if path is None:
             continue
         drafts.append(
             DraftItem(id=item_id, title=title, source="size",
-                      spec_path=path, evidence=evidence)
+                      spec_path=path, evidence=_with_note(evidence, counts),
+                      sanitized=counts)
         )
     return drafts
 

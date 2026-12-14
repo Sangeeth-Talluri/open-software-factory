@@ -1,12 +1,13 @@
-"""Strip invisible Unicode from untrusted spec text at load.
+"""Strip invisible Unicode from untrusted text at load and intake.
 
 A spec is instructions a model will follow. Invisible characters
 — Unicode tag characters (U+E0000–U+E007F), bidi overrides, and
 zero-width joiners/spaces — can hide a second instruction set
 inside text that looks clean to the human who approved it.
-Sanitizing at the one choke point where spec text enters the
-factory means hidden text never reaches a prompt, and the strip
-count is recorded so the attempt is visible, not silent.
+Sanitizing at the choke points where outside text enters the
+factory — spec load and intake drafts — means hidden text never
+reaches a prompt, and the strip count is recorded so the attempt
+is visible, not silent.
 
 Honest limit: this closes the invisible-character vector only.
 Visible-text injection (a spec that plainly says the wrong
