@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.5.11 — 2026-12-14
+
+Agent context files get a doctor: `osf audit-files` audits
+`CLAUDE.md` / `AGENTS.md` and friends for bloat and leakage.
+425 tests.
+
+**Context-file audit (`promptaudit.py`, `cli.py`).**
+`audit_agent_files` / `audit_agent_file` / `audit_agent_text`
+extend the prompt audit to the files an agent harness reads every
+session (`CLAUDE.md`, `AGENTS.md`, `.claude/CLAUDE.md`,
+`.cursorrules`, `GEMINI.md`). Findings keep the audit shape
+(`{source, kind, match, excerpt, why}`) plus `advice` and `line`:
+`oversized` past a ~200-line budget with the approximate token
+cost, `lint-leakage` for style rules a linter/formatter already
+enforces, `generic-advice` a model follows without being told,
+`duplicated-line` within a file or across files, and
+`inline-procedure` for long numbered-step sections copied inline.
+The advice says where each belongs instead — linter config, an
+on-demand skill or doc, tests/hooks/permissions for rules that
+must always hold — and to archive before deleting; what a lean
+file keeps is what a model cannot infer (expensive commands,
+generated files, boundaries, safety rules, unusual conventions).
+`osf audit-files [path]` takes a directory or a single file,
+prints findings or an ok line, and is advisory only: nothing is
+edited and it always exits 0 (a missing path is a usage error,
+exit 2). Honest limits: narrow line heuristics, so a flagged line
+can be a deliberate local rule and an unflagged file can still be
+stale — the audit prompts the periodic human pass, it does not
+replace it. No gate behaviour changes, no model call added.
+
 ## 0.5.10 — 2026-12-14
 
 Invisible-Unicode sanitization now covers intake too: outside

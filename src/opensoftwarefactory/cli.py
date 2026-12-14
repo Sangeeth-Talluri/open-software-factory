@@ -7,6 +7,9 @@
                                   --dry-run walks it with scripted stand-ins)
     osf doctor                    environment check: the first command
                                   a new user should run
+    osf audit-files [path]        audit agent context files (CLAUDE.md,
+                                  AGENTS.md, ...) for bloat and leakage;
+                                  advisory only, always exits 0
     osf draft "<description>"     the build model drafts a spec for editing
     osf fixture record|check|gap|ungap|baseline
                                   behavior fixtures: record / replay /
@@ -821,6 +824,43 @@ The change to draft:
 """
 
 
+def cmd_audit_files(args) -> int:
+    """`osf audit-files [path]`: the periodic doctor's visit for
+    agent context files. Advisory only — findings print with advice
+    on where the content belongs instead, nothing is edited, and
+    the exit code is 0 whether the files are lean or bloated. A
+    path may be a directory (known context files inside it are
+    audited) or a single file."""
+    from .promptaudit import (AGENT_FILE_NAMES, audit_agent_file,
+                              audit_agent_files, find_agent_files)
+
+    path = Path(args.path)
+    if path.is_file():
+        files, findings = [path], audit_agent_file(path)
+    elif path.is_dir():
+        files, findings = find_agent_files(path), audit_agent_files(path)
+    else:
+        print(f"error: no such file or directory: {path}", file=sys.stderr)
+        return 2
+    if not files:
+        print(f"audit-files: ok — no agent context files in {path} "
+              f"(looked for {', '.join(AGENT_FILE_NAMES)})")
+        return 0
+    if not findings:
+        names = ", ".join(str(f) for f in files)
+        print(f"audit-files: ok — {len(files)} agent context file(s) "
+              f"lean, no findings ({names})")
+        return 0
+    for f in findings:
+        where = f["source"] + (f":{f['line']}" if f.get("line") else "")
+        print(f"{where}: [{f['kind']}] {f['match']} — {f['why']}")
+        print(f"  advice: {f['advice']}")
+    print(f"audit-files: {len(findings)} finding(s) across "
+          f"{len(files)} file(s) — advisory only, nothing changed; "
+          "archive a file before deleting anything from it")
+    return 0
+
+
 def cmd_draft(args) -> int:
     """`osf draft` (v0.4): the build-stage model drafts a spec from
     a plain description — the article's 'specs start out spoken'.
@@ -991,6 +1031,14 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("doctor", help="environment check (git, gh, harnesses, keys, DB)")
     p.set_defaults(fn=cmd_doctor)
+
+    p = sub.add_parser("audit-files",
+                       help="audit agent context files (CLAUDE.md, AGENTS.md, "
+                            "...) for bloat and leakage; advisory, exits 0")
+    p.add_argument("path", nargs="?", default=".",
+                   help="directory to scan, or one context file "
+                        "(default: current directory)")
+    p.set_defaults(fn=cmd_audit_files)
 
     p = sub.add_parser("eval", help="evaluate the factory itself against a golden suite")
     esub = p.add_subparsers(dest="eval_cmd", required=True)

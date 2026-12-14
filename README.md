@@ -172,6 +172,7 @@ cd open-software-factory && pip install -e .
 
 osf init                              # scaffold factory.yaml, rules/, specs/
 osf doctor                            # check this machine: git, gh, harness, keys
+osf audit-files                       # audit CLAUDE.md/AGENTS.md/... for bloat and leakage
 # edit factory.yaml: pick models per stage + a harness
 osf validate                          # schema-check the config
 osf add specs/fix-slugify.md          # validate + register a work item
@@ -493,6 +494,21 @@ list that can only shrink** (`osf fixture gap` / `baseline`). A
 spec can declare `fixture: <path>` and the pipeline replays it as
 a gate after acceptance.
 
+**Agent-file audit** — `osf audit-files [path]` is the periodic
+doctor's visit for agent context files (`CLAUDE.md`, `AGENTS.md`,
+`.claude/CLAUDE.md`, `.cursorrules`, `GEMINI.md`). They are read
+every session, so they bloat and go stale; the audit flags files
+over ~200 lines (with the approximate token cost), style rules a
+linter already enforces, generic advice a model follows anyway,
+duplicated lines (within a file or across files), and long
+procedures copied inline — each with advice on where that content
+belongs instead (linter config, an on-demand skill or doc, a test /
+hook / permission for rules that must always hold). A lean file
+keeps only what a model cannot infer: expensive commands,
+generated files, boundaries, safety rules, unusual conventions.
+Advisory only — it never edits, always exits 0, and says to archive
+before deleting.
+
 **First-run help** — `osf doctor` reports git/gh/harness presence,
 per-stage key configuration, and DB writability before you learn
 by failing; `osf draft "<description>"` has the build model draft
@@ -519,6 +535,7 @@ osf board       # local web board over the state DB
 osf memory      # list / search / show / digest the episodic memories
 osf draft       # draft a spec from a plain description
 osf fixture     # behavior fixtures: record / check / gap / ungap / baseline
+osf audit-files # agent context-file audit: bloat/leakage, advisory only
 ```
 
 Exit codes: **0** ok/kept · **1** non-kept verdict, failed gate, or
@@ -535,7 +552,7 @@ harness, model, or intake source unavailable.
   adapters, the tracking / board / memory layers, and the v0.4
   additions (dependencies, budgets, PR stage, notifications,
   behavior fixtures, doctor, draft, dry-run) are implemented
-  and tested (411 tests, including end-to-end
+  and tested (425 tests, including end-to-end
   kept/rejected runs and a proven-parallel wave).
 - The eval layer is verified end-to-end on scripted providers:
   the starter suite resolves 5/5 cases (10/10 reps at k=2), the
