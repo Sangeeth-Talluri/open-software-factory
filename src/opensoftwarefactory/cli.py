@@ -8,8 +8,9 @@
     osf doctor                    environment check: the first command
                                   a new user should run
     osf audit-files [path]        audit agent context files (CLAUDE.md,
-                                  AGENTS.md, ...) for bloat and leakage;
-                                  advisory only, always exits 0
+                                  AGENTS.md, ...) for bloat and leakage,
+                                  and executable agent config (settings,
+                                  tasks, rules) as code; advisory, exits 0
     osf draft "<description>"     the build model drafts a spec for editing
     osf fixture record|check|gap|ungap|baseline
                                   behavior fixtures: record / replay /
@@ -826,19 +827,22 @@ The change to draft:
 
 def cmd_audit_files(args) -> int:
     """`osf audit-files [path]`: the periodic doctor's visit for
-    agent context files. Advisory only — findings print with advice
-    on where the content belongs instead, nothing is edited, and
-    the exit code is 0 whether the files are lean or bloated. A
-    path may be a directory (known context files inside it are
+    agent context files and executable agent config. Advisory only
+    — findings print with advice, nothing is edited, and the exit
+    code is 0 whether the files are lean or bloated. A path may be
+    a directory (known context and config files inside it are
     audited) or a single file."""
     from .promptaudit import (AGENT_FILE_NAMES, audit_agent_file,
-                              audit_agent_files, find_agent_files)
+                              audit_agent_files, find_agent_files,
+                              find_executable_config_files)
 
     path = Path(args.path)
     if path.is_file():
         files, findings = [path], audit_agent_file(path)
     elif path.is_dir():
-        files, findings = find_agent_files(path), audit_agent_files(path)
+        files = (find_agent_files(path)
+                 + find_executable_config_files(path))
+        findings = audit_agent_files(path)
     else:
         print(f"error: no such file or directory: {path}", file=sys.stderr)
         return 2
@@ -848,7 +852,7 @@ def cmd_audit_files(args) -> int:
         return 0
     if not findings:
         names = ", ".join(str(f) for f in files)
-        print(f"audit-files: ok — {len(files)} agent context file(s) "
+        print(f"audit-files: ok — {len(files)} agent file(s) "
               f"lean, no findings ({names})")
         return 0
     for f in findings:
@@ -1033,10 +1037,11 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_doctor)
 
     p = sub.add_parser("audit-files",
-                       help="audit agent context files (CLAUDE.md, AGENTS.md, "
-                            "...) for bloat and leakage; advisory, exits 0")
+                       help="audit agent context files for bloat/leakage "
+                            "and executable agent config as code; "
+                            "advisory, exits 0")
     p.add_argument("path", nargs="?", default=".",
-                   help="directory to scan, or one context file "
+                   help="directory to scan, or one context/config file "
                         "(default: current directory)")
     p.set_defaults(fn=cmd_audit_files)
 

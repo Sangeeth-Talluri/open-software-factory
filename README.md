@@ -172,7 +172,7 @@ cd open-software-factory && pip install -e .
 
 osf init                              # scaffold factory.yaml, rules/, specs/
 osf doctor                            # check this machine: git, gh, harness, keys
-osf audit-files                       # audit CLAUDE.md/AGENTS.md/... for bloat and leakage
+osf audit-files                       # audit agent context files + executable agent config
 # edit factory.yaml: pick models per stage + a harness
 osf validate                          # schema-check the config
 osf add specs/fix-slugify.md          # validate + register a work item
@@ -507,7 +507,16 @@ hook / permission for rules that must always hold). A lean file
 keeps only what a model cannot infer: expensive commands,
 generated files, boundaries, safety rules, unusual conventions.
 Advisory only — it never edits, always exits 0, and says to archive
-before deleting.
+before deleting. The same command also audits executable agent
+config as code: `.claude/settings.json` (+ `.local`),
+`.gemini/settings.json`, `.vscode/tasks.json`, `.cursor/rules/*`,
+and large files under `.github/` are flagged `config-as-code` —
+hooks, MCP servers, run-on-open tasks, always-apply rules, and
+script invocations named, invalid JSON reported instead of
+crashing. Review that config like a CI workflow, stop-and-ask
+before opening an unfamiliar repo in an agent, and judge how new a
+file is by push times, not commit dates (commit dates can be
+backdated).
 
 **First-run help** — `osf doctor` reports git/gh/harness presence,
 per-stage key configuration, and DB writability before you learn
@@ -535,7 +544,7 @@ osf board       # local web board over the state DB
 osf memory      # list / search / show / digest the episodic memories
 osf draft       # draft a spec from a plain description
 osf fixture     # behavior fixtures: record / check / gap / ungap / baseline
-osf audit-files # agent context-file audit: bloat/leakage, advisory only
+osf audit-files # context-file bloat/leakage + config-as-code audit, advisory
 ```
 
 Exit codes: **0** ok/kept · **1** non-kept verdict, failed gate, or

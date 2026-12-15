@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.12 — 2026-12-15
+
+Agent config files are code: `osf audit-files` now also flags
+executable agent config for review. 439 tests.
+
+**Config-as-code audit (`promptaudit.py`, `cli.py`).**
+`audit_executable_config` / `find_executable_config_files` flag
+`.claude/settings.json` (+ `.local`), `.gemini/settings.json`,
+`.vscode/tasks.json`, rule files under `.cursor/rules/`, and large
+files (≥32 KiB) under `.github/` as `config-as-code` findings,
+folded into `audit_agent_files` and the `osf audit-files` CLI
+(a directory with only config files now reports them; a single
+config file can be audited directly). Where the JSON parses, the
+finding names what can run — hook events and commands, MCP
+servers, editor tasks and run-on-folder-open triggers; rule files
+report always-apply status and any script invocations they ask
+for. JSON is parsed defensively: invalid JSON is a finding, not a
+crash. Presence alone is flagged, even when today's contents look
+inert, because config is auto-loaded and can gain executable
+entries in any later change. The advice: review it like a CI
+workflow, stop-and-ask before opening an unfamiliar repo in an
+agent or editor that auto-loads this config, and judge how new a
+file is by push times, not commit dates (commit dates can be
+backdated). Advisory only, like the rest of the audit: nothing
+runs, edits, or deletes, and the CLI still exits 0. No gate
+behaviour changes, no model call added.
+
 ## 0.5.11 — 2026-12-14
 
 Agent context files get a doctor: `osf audit-files` audits
