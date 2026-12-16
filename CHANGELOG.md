@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.5.13 — 2026-12-16
+
+Every acceptance criterion names its proof, or the spec is
+refused. 474 tests.
+
+**Criteria with named proofs (`items.py`, `factory.py`,
+`report.py`, `cli.py`).** A spec may declare optional
+front-matter `criteria:` — a list of `{text, proof}` mappings
+where the proof is `test:<command>`, `cmd:<command>`,
+`flow:<description>`, or `manual:<description>`. The spec gate
+refuses a criterion without text, without a proof, with an
+unknown proof kind, or with an empty proof body, and refuses
+`criteria` that is not a list of mappings; every refusal names
+the criterion index (`criteria[1]`, say). No `criteria:` means
+exactly the pre-criteria behaviour — same prompt, same checks,
+same report. After the acceptance check passes, the factory
+runs each `test:`/`cmd:` proof itself as a check
+(`criterion-<n>`, recorded check row plus a log event per
+criterion, all mechanical proofs run even after one fails)
+under the same honest rules as acceptance: argv, no shell, and
+the command must report how many items it checked. A failing
+proof is a failed attempt whose feedback names the criterion
+and its proof, under the same same-failure circuit breaker as
+acceptance. `flow:`/`manual:` proofs cannot be machine-run:
+once the mechanical proofs pass, the run ends needs-human
+naming those criteria as awaiting human proof — never claimed
+verified, never kept as proven. Criteria and their proofs are
+surfaced in the builder prompt, the critic prompt, `osf add`
+output, and a run-report section that shows each mechanical
+proof's recorded result and marks human proofs as awaiting
+human proof (not machine-verified). Honest limits: a proof is
+only as strong as the command the spec author names — the
+revert test still re-runs the acceptance check, not each
+criterion proof, so a proof that would pass without the change
+is not caught here; a run with a human-proof criterion stops
+before the fixture/revert/measure/critic gates and there is no
+recorded-approval path that keeps such an item yet — a human
+verifies outside the factory, or the criterion is rewritten
+with a mechanical proof; and proof commands that report no
+checked count fail, exactly like a silent acceptance check.
+
 ## 0.5.12 — 2026-12-15
 
 Agent config files are code: `osf audit-files` now also flags

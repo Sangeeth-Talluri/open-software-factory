@@ -84,7 +84,7 @@ without authority; a trusted host owns policy and execution. Here:
 
 | Practice (article lesson) | Implementation |
 |---|---|
-| 1. Spec before code | `items.parse_spec`: YAML front matter (id, areas, acceptance, limits, measure) + three required markdown sections. Invalid spec → `osf add` and the factory both refuse. |
+| 1. Spec before code | `items.parse_spec`: YAML front matter (id, areas, acceptance, limits, measure, optional criteria each naming its proof) + three required markdown sections. Invalid spec → `osf add` and the factory both refuse. |
 | 2. Narrow agents, clear boundaries | One item = one spec = one git worktree (or copy). Host/agent split above. Per-stage model choice in `factory.yaml`. |
 | 3. Checks prove they checked something | `checks.run_check`: exit code from the command itself (argv, no shell, no pipes); checked-count parsed from output and required ≥ `min_checked` (default 1); optional canary command that must fail. Plus the revert test in `factory._revert_test`. |
 | 4. Learnings live in the repo | `rules.load_rules` injects `rules/*.md` into build and critic prompts; runs propose new rules in their reports (`HarnessResult.proposed_rule`). |

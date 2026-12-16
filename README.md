@@ -10,14 +10,14 @@
 </p>
 
 <p align="center">
-  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-411%20passing-brightgreen.svg" alt="Tests: 411 passing"></a>
+  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-474%20passing-brightgreen.svg" alt="Tests: 474 passing"></a>
   <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/coverage-90%25-brightgreen.svg" alt="Coverage: 90%"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+"></a>
 </p>
 
 <p align="center">
-  <em>The tests badge records a local run — 411 passing, see <a href="docs/DEMO.md">docs/DEMO.md</a>.
+  <em>The tests badge records a local run — 474 passing, see <a href="docs/DEMO.md">docs/DEMO.md</a>.
   A GitHub Actions workflow is not in this repo yet, so there is no live CI status to show.</em>
 </p>
 
@@ -63,6 +63,19 @@ the result harder than most teams check a pull request:
 - **Spec before code.** No spec, no build. Every work item is a
   markdown spec with three required sections: what the change does,
   how we'll know it works, what it must not break.
+- **Every criterion names its proof.** A spec may list
+  `criteria:` in its front matter; each criterion is
+  `{text, proof}` where the proof is `test:<command>` or
+  `cmd:<command>` (the factory runs it itself as a check after
+  the acceptance check passes — a failing proof fails the
+  attempt, with feedback naming the criterion) or
+  `flow:<description>` / `manual:<description>` (proof a machine
+  cannot run: the run ends needs-human naming the criterion as
+  awaiting human proof, never as verified and never kept as
+  proven). A criterion without text, without a proof, with an
+  unknown proof kind, or with an empty proof body is refused at
+  the spec gate, naming the criterion index. No `criteria:` —
+  exactly the behaviour specs have always had.
 - **A design stage.** When `design.required: true`, a design model
   writes `design.md` (approach, files touched, risks) into the
   workspace before any build attempt; the critic reviews the design
@@ -561,7 +574,7 @@ harness, model, or intake source unavailable.
   adapters, the tracking / board / memory layers, and the v0.4
   additions (dependencies, budgets, PR stage, notifications,
   behavior fixtures, doctor, draft, dry-run) are implemented
-  and tested (425 tests, including end-to-end
+  and tested (474 tests, including end-to-end
   kept/rejected runs and a proven-parallel wave).
 - The eval layer is verified end-to-end on scripted providers:
   the starter suite resolves 5/5 cases (10/10 reps at k=2), the

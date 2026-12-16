@@ -190,6 +190,31 @@ def render_report(store: Store, run_id: int, item: WorkItem,
             )
     else:
         lines.append("(no checks ran)")
+    # Acceptance criteria (only when the spec declared them, so
+    # reports for criteria-free specs are unchanged): each
+    # criterion with the proof it named and its recorded state.
+    # Mechanical proofs show their last recorded check result;
+    # flow:/manual: proofs are awaiting human proof — never
+    # reported as verified.
+    if getattr(item, "criteria", None):
+        last_check = {}
+        for c in checks:
+            last_check[c["name"]] = c
+        lines += ["", "## Acceptance criteria", ""]
+        for i, crit in enumerate(item.criteria):
+            if crit.is_human:
+                status = "awaiting human proof (not machine-verified)"
+            else:
+                row = last_check.get(f"criterion-{i + 1}")
+                if row is None:
+                    status = "proof not run"
+                elif row["passed"]:
+                    status = (f"proof passed "
+                              f"(checked {row['checked_count']})")
+                else:
+                    status = f"proof FAILED ({row['reason']})"
+            lines.append(f"{i + 1}. {crit.text} "
+                         f"[proof: {crit.proof}] — {status}")
     usage_rows = store.run_usage(run_id)
     if usage_rows:
         totals = store.usage_totals(run_id)

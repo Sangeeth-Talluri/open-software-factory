@@ -87,7 +87,8 @@ title: Example — rename me and write a real title
 # TODO: the check command the factory runs itself, e.g.
 # acceptance: python -m pytest tests/test_login.py -q
 # Optional fields: test_paths, depends_on, canary, budget_tokens,
-# budget_cost_usd, fixture, human_only, measure, max_attempts.
+# budget_cost_usd, fixture, human_only, measure, max_attempts,
+# criteria (each criterion names its proof: test:/cmd:/flow:/manual:).
 ---
 
 # Example — rename me and write a real title
@@ -149,6 +150,8 @@ def cmd_add(args) -> int:
     print(f"added item {item.id}: {item.title}")
     print(f"  areas: {', '.join(item.areas)}")
     print(f"  acceptance: {item.acceptance}")
+    for i, crit in enumerate(item.criteria):
+        print(f"  criterion {i + 1}: {crit.text} [proof: {crit.proof}]")
     return 0
 
 

@@ -21,6 +21,11 @@ markers at the top of the file:
     max_attempts: 3
     same_failure_limit: 2
     human_only: []
+    criteria:
+      - text: slugify lowercases its input
+        proof: "test:python -m pytest tests/test_stringtools.py -q"
+      - text: the settings page reads clearly at phone width
+        proof: "manual:open the page on a phone and read it"
     measure:
       name: existing tests still pass
       command: "python -m pytest tests/test_basics.py -q"
@@ -29,6 +34,18 @@ markers at the top of the file:
     ---
 
 No valid spec -> the factory refuses to build. That is the spec gate.
+
+Optional ``criteria:`` makes each acceptance criterion name its
+proof. A criterion is a mapping ``{text: ..., proof: ...}`` where
+the proof is ``test:<command>`` or ``cmd:<command>`` (the factory
+runs the command itself, under the same honest-check rules as the
+acceptance check — it must report how many items it checked), or
+``flow:<description>`` / ``manual:<description>`` (proof a machine
+cannot run; the run ends needs-human naming the criterion as
+awaiting human proof, never as verified). A criterion without
+text, without a proof, with an unknown proof kind, or with an
+empty proof body is refused at the spec gate. No ``criteria:``
+means exactly the behaviour specs have always had.
 """
 
 from __future__ import annotations
@@ -43,8 +60,10 @@ from .errors import SpecError
 from .rules import MAX_FRONTMATTER_BYTES, frontmatter_size
 from .sanitize import sanitize_untrusted_text
 
-__all__ = ["SpecError", "Measure", "WorkItem", "parse_spec", "load_spec",
-           "areas_overlap", "items_conflict", "REQUIRED_SECTIONS"]
+__all__ = ["SpecError", "Measure", "Criterion", "WorkItem", "parse_spec",
+           "load_spec", "areas_overlap", "items_conflict",
+           "REQUIRED_SECTIONS", "PROOF_KINDS", "MECHANICAL_PROOF_KINDS",
+           "HUMAN_PROOF_KINDS"]
 
 REQUIRED_SECTIONS = (
     "What the change does",
@@ -79,6 +98,37 @@ class Measure:
         return current > baseline
 
 
+# Proof kinds a criterion may name. test:/cmd: carry a command the
+# factory runs itself; flow:/manual: carry a description of proof
+# only a human can supply, so they can never be machine-verified.
+MECHANICAL_PROOF_KINDS = ("test", "cmd")
+HUMAN_PROOF_KINDS = ("flow", "manual")
+PROOF_KINDS = MECHANICAL_PROOF_KINDS + HUMAN_PROOF_KINDS
+
+
+@dataclass
+class Criterion:
+    """One acceptance criterion and the proof it names for itself."""
+
+    text: str
+    proof_kind: str  # one of PROOF_KINDS
+    proof_body: str  # command (test/cmd) or description (flow/manual)
+
+    @property
+    def proof(self) -> str:
+        return f"{self.proof_kind}:{self.proof_body}"
+
+    @property
+    def is_mechanical(self) -> bool:
+        """True when the factory can run the proof itself."""
+        return self.proof_kind in MECHANICAL_PROOF_KINDS
+
+    @property
+    def is_human(self) -> bool:
+        """True when only a human can supply the proof."""
+        return self.proof_kind in HUMAN_PROOF_KINDS
+
+
 @dataclass
 class WorkItem:
     id: str
@@ -103,6 +153,9 @@ class WorkItem:
     # (see sanitize.py). Empty for a clean spec; non-empty means
     # the file carried hidden characters and the strip is on record.
     sanitized: dict[str, int] = field(default_factory=dict)
+    # Acceptance criteria, each naming its own proof (see Criterion).
+    # Empty when the spec declares none — the pre-criteria behaviour.
+    criteria: list[Criterion] = field(default_factory=list)
 
     @property
     def what(self) -> str:
@@ -165,6 +218,53 @@ def _extract_title(body: str, meta: dict) -> str:
     if meta.get("title"):
         return str(meta["title"])
     return ""
+
+
+def _parse_criteria(meta: dict) -> list[Criterion]:
+    """Validate the optional ``criteria:`` front-matter list.
+
+    Absent means no criteria (today's behaviour, unchanged). When
+    present it must be a list of mappings, each with non-empty
+    ``text`` and a ``proof`` of the form ``<kind>:<body>`` with a
+    known kind and a non-empty body. Every refusal names the
+    criterion index, so the author can find the broken entry.
+    """
+    if "criteria" not in meta:
+        return []
+    raw = meta["criteria"]
+    if not isinstance(raw, list):
+        raise SpecError(
+            "'criteria' must be a list of {text, proof} mappings")
+    criteria: list[Criterion] = []
+    for i, entry in enumerate(raw):
+        where = f"criteria[{i}]"
+        if not isinstance(entry, dict):
+            raise SpecError(
+                f"{where} must be a mapping with 'text' and 'proof'")
+        text = entry.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise SpecError(
+                f"{where} has no 'text' — every criterion must say "
+                "what it claims")
+        proof = entry.get("proof")
+        if not isinstance(proof, str) or not proof.strip():
+            raise SpecError(
+                f"{where} has no 'proof' — every criterion must name "
+                "its proof (test:/cmd:/flow:/manual:)")
+        kind, sep, body = proof.strip().partition(":")
+        kind = kind.strip().lower()
+        body = body.strip()
+        if not sep or kind not in PROOF_KINDS:
+            raise SpecError(
+                f"{where} has unknown proof kind {kind!r} — proof "
+                "must start with test:, cmd:, flow:, or manual:")
+        if not body:
+            raise SpecError(
+                f"{where} has an empty proof body after {kind!r} — "
+                "name the command or describe the human proof")
+        criteria.append(Criterion(text=text.strip(), proof_kind=kind,
+                                  proof_body=body))
+    return criteria
 
 
 def parse_spec(text: str, source_path: str | None = None) -> WorkItem:
@@ -243,6 +343,8 @@ def parse_spec(text: str, source_path: str | None = None) -> WorkItem:
         if budget_cost <= 0:
             raise SpecError("'budget_cost_usd' must be a positive number")
 
+    criteria = _parse_criteria(meta)
+
     fixture = meta.get("fixture")
     if fixture is not None and not str(fixture).strip():
         raise SpecError("'fixture' must be a non-empty fixture path when set")
@@ -266,6 +368,7 @@ def parse_spec(text: str, source_path: str | None = None) -> WorkItem:
         budget_cost_usd=budget_cost,
         fixture=str(fixture).strip() if fixture else None,
         sanitized=sanitized,
+        criteria=criteria,
     )
 
 

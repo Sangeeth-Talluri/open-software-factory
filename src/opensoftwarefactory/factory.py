@@ -705,6 +705,65 @@ class Factory:
                 continue
             consecutive_failures = 0
 
+            # Criteria proofs: every criterion named its proof in
+            # the spec. The factory runs each test:/cmd: proof
+            # itself, as a check, after the acceptance check
+            # passes. A failing proof is a failed attempt whose
+            # feedback names the criterion (same circuit breaker
+            # as acceptance). flow:/manual: proofs cannot be
+            # machine-run: once the mechanical proofs pass, the
+            # run ends needs-human naming them as awaiting human
+            # proof — never claimed verified, never kept as proven.
+            if item.criteria:
+                proof_failures = self._run_criteria_proofs(
+                    item, run_id, workspace, log)
+                if proof_failures:
+                    feedback = "\n\n".join(
+                        f"Criterion {i + 1} proof failed: "
+                        f"{crit.text!r} (proof: {crit.proof}) — "
+                        f"{check.reason}\nOutput tail:\n"
+                        f"{check.output[-1500:]}"
+                        for i, crit, check in proof_failures)
+                    sig = ";".join(check.signature
+                                   for _, _, check in proof_failures)
+                    same_failures, _ = self._bump(sig, last_signature,
+                                                  same_failures)
+                    last_signature = sig
+                    if same_failures >= same_failure_limit:
+                        names = ", ".join(
+                            f"criterion {i + 1} ({crit.text!r})"
+                            for i, crit, _ in proof_failures)
+                        final = self._finish(
+                            run_id, item, "stopped", attempts, log,
+                            f"circuit breaker: proof for {names} failed "
+                            f"{same_failures} times in a row",
+                            workspace=workspace)
+                        break
+                    consecutive_failures += 1
+                    escalated = self._maybe_escalate(
+                        log, consecutive_failures, escalated)
+                    continue
+                consecutive_failures = 0
+                awaiting = [(i, crit) for i, crit in enumerate(item.criteria)
+                            if crit.is_human]
+                if awaiting:
+                    for i, crit in awaiting:
+                        log.event("checks", "criterion-awaiting-human",
+                                  {"index": i, "criterion": crit.text,
+                                   "proof": crit.proof,
+                                   "status": "awaiting-human-proof",
+                                   "verified": False})
+                    named = "; ".join(
+                        f"criterion {i + 1}: {crit.text!r} "
+                        f"(proof: {crit.proof})"
+                        for i, crit in awaiting)
+                    final = self._finish(
+                        run_id, item, "needs-human", attempts, log,
+                        "criteria awaiting human proof (not "
+                        f"machine-verified): {named}",
+                        workspace=workspace)
+                    break
+
             # Behavior-fixture gate (v0.4): when the spec declares a
             # fixture, the changed code must replay the recorded
             # behavior of the code it replaces. A divergence is a
@@ -959,6 +1018,17 @@ TODO (human): review this auto-filed draft before running it.
             f"Declared touch areas: {', '.join(item.areas)}",
             f"Acceptance check (the factory runs this itself): {item.acceptance}",
         ]
+        if item.criteria:
+            parts += ["", "Acceptance criteria — each names its proof:"]
+            for i, crit in enumerate(item.criteria):
+                parts.append(f"{i + 1}. {crit.text} "
+                             f"[proof: {crit.proof}]")
+            parts.append(
+                "The factory runs every test:/cmd: proof itself after "
+                "the acceptance check; a failing proof fails the "
+                "attempt. flow:/manual: proofs cannot be machine-run "
+                "— the run ends needs-human awaiting human proof, so "
+                "never claim those criteria verified.")
         budget = getattr(self, "_run_budget", None) or {}
         caps = []
         if budget.get("max_tokens"):
@@ -1120,6 +1190,13 @@ TODO (human): review this auto-filed draft before running it.
             "no test that would catch it breaking. Everything else is advisory.\n\n"
             f"## Spec\n{item.spec_text}\n\n## Change (diff / new files)\n{diff}\n"
         )
+        if item.criteria:
+            prompt += "\n## Acceptance criteria (each names its proof)\n"
+            for i, crit in enumerate(item.criteria):
+                prompt += f"{i + 1}. {crit.text} [proof: {crit.proof}]\n"
+            prompt += ("Mechanical (test:/cmd:) proofs were run by the "
+                       "factory as checks; flow:/manual: proofs are "
+                       "awaiting human proof and are not verified.\n")
         prompt += (
             "\n## Change restraint (deterministic heuristic, not proof)\n"
             f"{restraint['file_count']} file(s), "
@@ -1249,6 +1326,40 @@ TODO (human): review this auto-filed draft before running it.
     # ------------------------------------------------------------------
     # v0.4 stages: fixture gate, PR, notifications
     # ------------------------------------------------------------------
+    def _run_criteria_proofs(self, item: WorkItem, run_id: int,
+                             workspace: Path, log: "_RunLog"):
+        """Run every mechanical (test:/cmd:) criterion proof itself.
+
+        Each proof is a check under the same honest rules as the
+        acceptance check (argv, no shell; it must report how many
+        items it checked), recorded as ``criterion-<n>`` with a log
+        event per criterion. All mechanical proofs run even when an
+        earlier one fails, so one attempt's feedback can name every
+        broken criterion. Returns [(index, criterion, check)] for
+        the failures; an empty list means every mechanical proof
+        passed. flow:/manual: criteria are not run here — a machine
+        cannot supply that proof."""
+        failures = []
+        for i, crit in enumerate(item.criteria):
+            if not crit.is_mechanical:
+                continue
+            check = run_check(CheckSpec.from_string(
+                f"criterion-{i + 1}", crit.proof_body,
+                timeout=self.config.timeout_check), workspace)
+            self.store.record_check(run_id, check.name, check.exit_code,
+                                    check.checked_count, check.passed,
+                                    check.reason)
+            self._index_output(run_id, "checks", check.name, check.output)
+            log.event("checks", "criterion",
+                      {"index": i, "criterion": crit.text,
+                       "proof": crit.proof, "passed": check.passed,
+                       "exit_code": check.exit_code,
+                       "checked_count": check.checked_count,
+                       "reason": check.reason})
+            if not check.passed:
+                failures.append((i, crit, check))
+        return failures
+
     def _run_fixture_gate(self, item: WorkItem, run_id: int, workspace: Path,
                           log: "_RunLog") -> tuple[bool, str, str]:
         """Replay the item's behavior fixture against the changed

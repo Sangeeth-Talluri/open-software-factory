@@ -43,7 +43,9 @@ Prose that tells a model to "double-check its work" may be deleted
 freely; these gates may not:
 
 - **The spec gate** — a work item parses, names its areas, and
-  declares an acceptance check before any build starts.
+  declares an acceptance check before any build starts; every
+  declared acceptance criterion names its proof
+  (`test:`/`cmd:`/`flow:`/`manual:`), or the spec is refused.
   (`items.py`)
 - **The acceptance checks and their canary** — a check that cannot
   fail is rejected as broken. (`checks.py`)
