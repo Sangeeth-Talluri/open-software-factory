@@ -349,7 +349,7 @@ def test_eval_row_persists_tokens_by_stage(tmp_path):
     s.close()
 
 
-def test_v6_database_migrates_to_v7(tmp_path):
+def test_v6_database_migrates_to_v8(tmp_path):
     """A v6 database gains the run_outputs table and the eval
     rows' tokens_by_stage column on open; old rows read back with
     an empty split."""
@@ -377,7 +377,7 @@ def test_v6_database_migrates_to_v7(tmp_path):
     conn.commit()
     conn.close()
     s = Store(db)
-    assert s.schema_version == 7
+    assert s.schema_version == 8
     cols = {row[1] for row in
             s.db.execute("PRAGMA table_info(eval_case_results)")}
     assert "tokens_by_stage" in cols

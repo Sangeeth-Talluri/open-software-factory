@@ -10,14 +10,14 @@
 </p>
 
 <p align="center">
-  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-474%20passing-brightgreen.svg" alt="Tests: 474 passing"></a>
+  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-511%20passing-brightgreen.svg" alt="Tests: 511 passing"></a>
   <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/coverage-90%25-brightgreen.svg" alt="Coverage: 90%"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+"></a>
 </p>
 
 <p align="center">
-  <em>The tests badge records a local run — 474 passing, see <a href="docs/DEMO.md">docs/DEMO.md</a>.
+  <em>The tests badge records a local run — 511 passing, see <a href="docs/DEMO.md">docs/DEMO.md</a>.
   A GitHub Actions workflow is not in this repo yet, so there is no live CI status to show.</em>
 </p>
 
@@ -104,6 +104,16 @@ the result harder than most teams check a pull request:
   change, …) stops the run for a person — the factory never does
   those itself. Every stage has a timeout; a hung check, harness, or
   model call is killed and recorded as a failure, never waited on.
+- **Stop permanence.** Every terminal verdict records a
+  `stop_kind`: `none` for kept, `retryable` when a corrected or
+  later attempt may proceed (same-failure circuit breaker, failed
+  check, quota/model error), `permanent` when a human must act
+  first (human-only gate, criteria awaiting human proof, explicit
+  human stop, budget ceiling). Classification is mechanical, from
+  the verdict plus its recorded detail and events; missing or
+  unknown evidence is `permanent`, never silently retryable. The
+  kind shows in the run report, `osf status`, and board cards, and
+  `osf resume` refuses to auto-requeue a permanent stop.
 - **Post-keep verification.** After a keep verdict, the factory
   re-runs the item's measure (after an optional delay) and records
   whether the signal improved, held, or regressed. A regression
@@ -574,7 +584,7 @@ harness, model, or intake source unavailable.
   adapters, the tracking / board / memory layers, and the v0.4
   additions (dependencies, budgets, PR stage, notifications,
   behavior fixtures, doctor, draft, dry-run) are implemented
-  and tested (474 tests, including end-to-end
+  and tested (511 tests, including end-to-end
   kept/rejected runs and a proven-parallel wave).
 - The eval layer is verified end-to-end on scripted providers:
   the starter suite resolves 5/5 cases (10/10 reps at k=2), the

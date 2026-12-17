@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.5.14 — 2026-12-17
+
+Every terminal stop records whether it is retryable or
+permanent. 511 tests.
+
+**Stop-permanence classification (`stops.py`, `factory.py`,
+`store.py`, `report.py`, `board.py`, `cli.py`).** A verdict says
+how a run ended, not whether running again could help, so every
+terminal verdict now also records a `stop_kind` on the run row
+(schema v8; older runs keep NULL and are classified on read from
+their recorded verdict, detail, and events): `none` for kept,
+`retryable` when a corrected attempt or a later retry may
+proceed — the same-failure circuit breaker, a failed check /
+proof / fixture, attempt-limit exhaustion, a dependency not kept
+yet, a quota or model error (including the quota needs-human
+verdict) — and `permanent` when a human must act first — a
+human-only action gate, criteria awaiting human proof, an
+explicit human stop, a budget ceiling. Classification is
+mechanical, from the verdict plus its recorded detail and
+events, with permanent evidence winning over retryable evidence
+in the same run; missing or unknown evidence (no verdict, an
+unexplained hold, an interrupted run, an unexplained crash) is
+`permanent`, never silently retryable. The kind is recorded in
+the verdict event and the notify payload, and surfaced in the
+run report, `osf status`, `osf run` outcome lines, and board
+cards. `osf resume` refuses to auto-requeue an interrupted run
+whose recorded events name a permanent stop — it waits for a
+recorded human decision, as needs-human items already did. No
+gate changes: this is labelling, reporting, and refusing an
+automatic requeue. Honest limits: classification reads recorded
+detail/event text, so a stop whose reason was never recorded
+reads permanent even if a retry would in fact have helped — a
+human looks first, by design; `retryable` is permission for a
+corrected or later attempt, not a promise it will pass, and no
+automatic retry loop was added — `osf run` remains a human
+invocation; and an interrupted run is labelled permanent
+(cause unknown) even when `osf resume` re-runs its item, because
+the dead run itself proved nothing about why it stopped.
+
 ## 0.5.13 — 2026-12-16
 
 Every acceptance criterion names its proof, or the spec is

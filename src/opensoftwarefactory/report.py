@@ -13,6 +13,7 @@ from pathlib import Path
 from .config import FactoryConfig
 from .items import WorkItem
 from .models import canonical_model
+from .stops import STOP_KIND_LABELS, classify_stop
 from .store import Store
 
 VERDICT_EMOJI = {
@@ -159,14 +160,21 @@ def attention_summary(store: Store, run_id: int) -> dict:
 
 
 def render_report(store: Store, run_id: int, item: WorkItem,
-                  verdict: str, detail: str) -> str:
+                  verdict: str, detail: str,
+                  stop_kind: str | None = None) -> str:
     run = store.get_run(run_id) or {}
     events = store.run_events(run_id)
+    if stop_kind is None:
+        # Recorded kind wins; older runs (NULL) are classified
+        # from their recorded verdict, detail, and events.
+        stop_kind = run.get("stop_kind") or classify_stop(
+            verdict, detail, events)
     checks = store.run_checks(run_id)
     lines = [
         f"# Factory run {run_id} — {item.id}: {item.title}",
         "",
         f"**Verdict:** {VERDICT_EMOJI.get(verdict, verdict)} — {detail}",
+        f"**Stop kind:** {STOP_KIND_LABELS.get(stop_kind, stop_kind)}",
         f"**Harness:** {run.get('harness')} · **Build model family:** "
         f"{run.get('build_family')} · **Critic model family:** {run.get('critic_family')}",
         f"**Attempts:** {run.get('attempts')}",
@@ -315,8 +323,10 @@ def render_report(store: Store, run_id: int, item: WorkItem,
 
 
 def write_report(config: FactoryConfig, store: Store, run_id: int,
-                 item: WorkItem, verdict: str, detail: str) -> str:
+                 item: WorkItem, verdict: str, detail: str,
+                 stop_kind: str | None = None) -> str:
     config.reports_dir.mkdir(parents=True, exist_ok=True)
     path = config.reports_dir / f"run-{run_id}-{item.id}.md"
-    path.write_text(render_report(store, run_id, item, verdict, detail), encoding="utf-8")
+    path.write_text(render_report(store, run_id, item, verdict, detail,
+                                  stop_kind=stop_kind), encoding="utf-8")
     return str(path)

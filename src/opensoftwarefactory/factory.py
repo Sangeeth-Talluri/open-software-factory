@@ -21,6 +21,13 @@ Verdicts:
 - ``failed``      — checks never passed within the attempt limits.
 - ``stopped``     — the circuit breaker tripped (same check failing
                     K times in a row).
+
+Every terminal verdict also records a ``stop_kind`` (stops.py):
+``none`` for kept, ``retryable`` when a corrected or later attempt
+may proceed (circuit breaker, failed check, quota/model error),
+``permanent`` when a human must act first (human-only gate, human
+proof, explicit human stop) — unknown evidence is permanent,
+never silently retryable.
 """
 
 from __future__ import annotations
@@ -50,6 +57,7 @@ from .pr import open_pr
 from .ratchet import Ratchet
 from .restraint import analyze_diff
 from .rules import load_rules, rule_file_warnings
+from .stops import classify_stop
 from .store import Store
 from .tracking import AgentIdentity, TrackRecorder, report_factory_problem
 
@@ -79,6 +87,8 @@ class RunOutcome:
     report_path: str | None = None
     branch: str | None = None
     detail: str = ""
+    # Stop permanence (stops.py); conservative until classified.
+    stop_kind: str = "permanent"
 
 
 def _git(repo: Path, *args: str) -> tuple[int, str]:
@@ -464,10 +474,15 @@ class Factory:
                 report_factory_problem(
                     clone.store, rid, "environment",
                     f"run crashed before the pipeline could record it: {detail}")
-                clone.store.finish_run(rid, "failed", None)
-                return RunOutcome(rid, item.id, "failed", 0, None, None, detail)
+                stop_kind = classify_stop("failed", detail)
+                clone.store.finish_run(rid, "failed", None,
+                                       stop_kind=stop_kind)
+                return RunOutcome(rid, item.id, "failed", 0, None, None,
+                                  detail, stop_kind=stop_kind)
             except Exception:
-                return RunOutcome(0, item.id, "failed", 0, None, None, detail)
+                return RunOutcome(0, item.id, "failed", 0, None, None,
+                                  detail,
+                                  stop_kind=classify_stop("failed", detail))
 
     # ------------------------------------------------------------------
     # One item through the pipeline
@@ -1408,7 +1423,8 @@ TODO (human): review this auto-filed draft before running it.
                        "error": f"{type(exc).__name__}: {exc}"})
 
     def _notify(self, run_id: int, item: WorkItem, verdict: str,
-                detail: str, branch: str | None, log: "_RunLog"):
+                detail: str, branch: str | None, log: "_RunLog",
+                stop_kind: str = "permanent"):
         """Fire the configured notify hook(s). Notification outcomes
         are recorded as run events; they never affect the verdict."""
         cfg = self.config
@@ -1416,6 +1432,7 @@ TODO (human): review this auto-filed draft before running it.
             return
         payload = {"item_id": item.id, "item_title": item.title,
                    "run_id": run_id, "verdict": verdict,
+                   "stop_kind": stop_kind,
                    "detail": detail, "branch": branch}
         events = ["run-finished"]
         if verdict == "needs-human":
@@ -1432,17 +1449,27 @@ TODO (human): review this auto-filed draft before running it.
     def _finish(self, run_id: int, item: WorkItem, verdict: str, attempts: int,
                 log: "_RunLog", detail: str, *, workspace: Path | None = None,
                 branch: str | None = None) -> RunOutcome:
-        log.event("verdict", verdict, {"detail": detail, "branch": branch})
+        # Stop permanence from the verdict, its detail, and the
+        # run's recorded events — mechanical, conservative on
+        # unknown evidence, and recorded with the verdict.
+        stop_kind = classify_stop(verdict, detail,
+                                  self.store.run_events(run_id))
+        log.event("verdict", verdict, {"detail": detail, "branch": branch,
+                                      "stop_kind": stop_kind})
         self.store.set_item_status(item.id, verdict)
         from .report import write_report
-        report_path = write_report(self.config, self.store, run_id, item, verdict, detail)
-        self.store.finish_run(run_id, verdict, report_path)
+        report_path = write_report(self.config, self.store, run_id, item,
+                                   verdict, detail, stop_kind=stop_kind)
+        self.store.finish_run(run_id, verdict, report_path,
+                              stop_kind=stop_kind)
         self._record_memory(run_id, item, verdict, log)
         if not self.dry_run:
-            self._notify(run_id, item, verdict, detail, branch, log)
+            self._notify(run_id, item, verdict, detail, branch, log,
+                         stop_kind=stop_kind)
         return RunOutcome(run_id=run_id, item_id=item.id, verdict=verdict,
                           attempts=attempts, report_path=report_path,
-                          branch=branch, detail=detail)
+                          branch=branch, detail=detail,
+                          stop_kind=stop_kind)
 
     def _record_memory(self, run_id: int, item: WorkItem, verdict: str,
                        log: "_RunLog"):

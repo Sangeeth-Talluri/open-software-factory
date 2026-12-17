@@ -65,6 +65,7 @@ from .harnesses import (AiderHarness, ClaudeCodeHarness, CodexHarness,
                         OpenHandsHarness, ShellHarness)
 from .items import SpecError, load_spec
 from .models import ModelError
+from .stops import classify_stop, has_permanent_stop_evidence
 from .store import Store
 
 
@@ -219,7 +220,8 @@ def _run_items(args, only_ids: list[str] | None) -> int:
         return 3
     worst = 0
     for outcome in outcomes:
-        print(f"[{outcome.item_id}] run {outcome.run_id}: {outcome.verdict} — {outcome.detail}")
+        print(f"[{outcome.item_id}] run {outcome.run_id}: {outcome.verdict} "
+              f"(stop: {outcome.stop_kind}) — {outcome.detail}")
         if outcome.branch:
             print(f"  kept on branch: {outcome.branch}")
         if outcome.report_path:
@@ -240,6 +242,15 @@ def cmd_resume(args) -> int:
     ids = []
     for run in interrupted:
         store.mark_interrupted(run["id"])
+        # A permanent stop is never auto-requeued: if the dead
+        # run's recorded events name a human-only gate, human
+        # proof, an explicit human stop, or a budget ceiling, it
+        # waits for a recorded human decision instead of re-running.
+        if has_permanent_stop_evidence(events=store.run_events(run["id"])):
+            print(f"run {run['id']} ({run['item_id']}) was interrupted at a "
+                  "permanent stop — not re-running it; record a human "
+                  "decision on the board, then resume")
+            continue
         print(f"run {run['id']} ({run['item_id']}) was interrupted; marking it and re-running the item")
         ids.append(run["item_id"])
     # Items stopped at the human-only boundary with a recorded
@@ -267,7 +278,12 @@ def cmd_status(args) -> int:
     for row in items:
         print(f"{row['id']}: {row['title']} — {row['status']}")
         for run in store.list_runs(row["id"]):
+            stop_kind = run.get("stop_kind")
+            if not stop_kind and run["verdict"]:
+                stop_kind = classify_stop(
+                    run["verdict"], events=store.run_events(run["id"]))
             print(f"  run {run['id']}: state={run['state']} verdict={run['verdict']} "
+                  f"stop_kind={stop_kind} "
                   f"attempts={run['attempts']} harness={run['harness']} "
                   f"build={run['build_family']} critic={run['critic_family']}")
     return 0

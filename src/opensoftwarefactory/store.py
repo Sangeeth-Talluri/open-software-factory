@@ -44,6 +44,8 @@ v0.5.2 adds two more:
   can search recorded output instead of re-running commands or
   embedding whole logs in a prompt. The recorded check rows keep
   the facts; the index only makes the text findable.
+- ``runs.stop_kind`` — stop permanence (none / retryable /
+  permanent) recorded with every terminal verdict.
 - ``eval_case_results.tokens_by_stage`` — per-stage token totals
   for the rep, so the eval scorecard can show where the tokens
   went, not just how many there were.
@@ -59,8 +61,9 @@ import time
 from pathlib import Path
 
 from .errors import StoreError
+from .stops import classify_stop
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -82,7 +85,8 @@ CREATE TABLE IF NOT EXISTS runs (
     build_family TEXT,
     critic_family TEXT,
     attempts INTEGER NOT NULL DEFAULT 0,
-    report_path TEXT
+    report_path TEXT,
+    stop_kind TEXT                           -- none | retryable | permanent
 );
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -262,7 +266,9 @@ class Store:
         memories provenance / corrected_at columns when missing;
         v7 adds the run_outputs table (pure CREATE IF NOT EXISTS,
         above) and the eval_case_results.tokens_by_stage column
-        when missing."""
+        when missing; v8 adds the runs.stop_kind column when
+        missing (older finished runs keep NULL and are classified
+        from their recorded verdict/detail/events on read)."""
         columns = {
             row["name"]
             for row in self.db.execute("PRAGMA table_info(runs)").fetchall()
@@ -270,6 +276,10 @@ class Store:
         if columns and "dry_run" not in columns:
             self.db.execute(
                 "ALTER TABLE runs ADD COLUMN dry_run INTEGER NOT NULL DEFAULT 0"
+            )
+        if columns and "stop_kind" not in columns:
+            self.db.execute(
+                "ALTER TABLE runs ADD COLUMN stop_kind TEXT"
             )
         eval_columns = {
             row["name"]
@@ -374,10 +384,17 @@ class Store:
         self.db.commit()
 
     @_guarded
-    def finish_run(self, run_id: int, verdict: str, report_path: str | None = None):
+    def finish_run(self, run_id: int, verdict: str, report_path: str | None = None,
+                   stop_kind: str | None = None):
+        # No explicit kind: classify from the verdict alone, which
+        # is conservative — an unexplained stop is permanent,
+        # never silently retryable (see stops.py).
+        if stop_kind is None:
+            stop_kind = classify_stop(verdict)
         self.db.execute(
-            "UPDATE runs SET finished_at=?, state='finished', verdict=?, report_path=? WHERE id=?",
-            (time.time(), verdict, report_path, run_id),
+            "UPDATE runs SET finished_at=?, state='finished', verdict=?, "
+            "report_path=?, stop_kind=? WHERE id=?",
+            (time.time(), verdict, report_path, stop_kind, run_id),
         )
         self.db.commit()
 
@@ -487,7 +504,8 @@ class Store:
     @_guarded
     def mark_interrupted(self, run_id: int):
         self.db.execute(
-            "UPDATE runs SET state='interrupted', finished_at=?, verdict='stopped' WHERE id=?",
+            "UPDATE runs SET state='interrupted', finished_at=?, "
+            "verdict='stopped', stop_kind='permanent' WHERE id=?",
             (time.time(), run_id),
         )
         self.db.commit()

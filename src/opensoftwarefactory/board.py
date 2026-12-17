@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 
 from .errors import StoreError
 from .report import cost_summary
+from .stops import classify_stop
 from .store import Store
 
 COLUMNS = [
@@ -71,6 +72,7 @@ def board_state(store, *, stale_after: float = 120.0, now: float | None = None) 
             "run_id": latest["id"] if latest else None,
             "item_status": item.get("status"),
             "verdict": latest.get("verdict") if latest else None,
+            "stop_kind": None,
             "harness": latest.get("harness") if latest else None,
             "model": None,
             "family": latest.get("build_family") if latest else None,
@@ -148,6 +150,22 @@ def board_state(store, *, stale_after: float = 120.0, now: float | None = None) 
 
         verdict = latest.get("verdict")
         state = latest.get("state")
+        if verdict:
+            # Recorded kind wins; older runs (NULL) are classified
+            # from their recorded verdict and events.
+            card["stop_kind"] = latest.get("stop_kind")
+            if not card["stop_kind"]:
+                try:
+                    run_events = store.run_events(run_id)
+                except Exception:
+                    run_events = []
+                verdict_detail = next(
+                    (str(e["detail"].get("detail") or "")
+                     for e in reversed(run_events)
+                     if e.get("stage") == "verdict"
+                     and isinstance(e.get("detail"), dict)), "")
+                card["stop_kind"] = classify_stop(
+                    verdict, verdict_detail, run_events)
         if state == "running" or (state == "interrupted" and not verdict):
             if (last and last.get("kind") == "human_stop") or verdict == "needs-human":
                 column = "Needs Human"
@@ -205,7 +223,10 @@ def _card_html(card) -> str:
         f"last event: {_esc(age_text)} · {_esc(tokens_text)} · "
         f"{_esc(cost_text)}</div>"
         f'<div class="meta">{run_link} {_esc(card.get("stage") or "")} '
-        f'{_esc(card.get("verdict") or "")}</div>{decide}</article>'
+        f'{_esc(card.get("verdict") or "")}'
+        + (f' · stop: {_esc(card["stop_kind"])}'
+           if card.get("stop_kind") else "")
+        + f'</div>{decide}</article>'
     )
 
 
@@ -230,7 +251,9 @@ function render(data){
       h+='<div class="meta">attempts: '+card.attempts+' · last event: '+
         fmtAge(card.last_event_age_seconds)+' · '+(card.tokens||0)+' tokens · '+
         fmtCost(card.cost_usd)+'</div>';
-      if(card.run_id) h+='<div><a href="/run/'+card.run_id+'">run '+card.run_id+'</a></div>';
+      if(card.run_id) h+='<div><a href="/run/'+card.run_id+'">run '+card.run_id+'</a>'+
+        (card.verdict?' '+card.verdict:'')+
+        (card.stop_kind?' · stop: '+card.stop_kind:'')+'</div>';
       if(col==='Needs Human'&&card.run_id){
         h+='<div><button onclick="decide('+card.run_id+',\\'approve\\')">Approve</button> '+
            '<button onclick="decide('+card.run_id+',\\'reject\\')">Reject</button></div>';
