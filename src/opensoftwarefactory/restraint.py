@@ -1,4 +1,4 @@
-"""Change-restraint report for a run's diff (v0.5.8).
+"""Change-restraint report for a run's diff (v0.5.8, v0.5.15).
 
 Reuse first, smallest change that works: a change is restrained
 not when it adds few lines, but when the risky logic it touches
@@ -10,11 +10,18 @@ for the critic, deterministically — no model call, no new gate.
 files changed, lines added/removed, whether test files were
 touched, and which risky areas the change touched, by small
 documented path/keyword heuristics. The verdict is a warning
-("risky logic changed without a test change") or "ok". It is a
-report for the human and context for the critic — never a
-blocking gate, and never proof: a keyword match can be a comment,
-a renamed file can hide a rewrite, and a touched test file may
-not test the risky line. Honest label: heuristic.
+("risky logic changed without a test change") or "ok". It also
+classifies the change's reversibility (v0.5.15): move fast where
+recovery is easy, slow down where it is not. ``reversible`` means
+reverting the code undoes the change; ``hard-to-reverse`` means
+some part's effect survives a revert once it has shipped or run
+(a deletion, a migration, a charge, an exposed secret);
+``unknown`` means the diff carried no usable evidence, and is
+never silently reported as reversible. It is a report for the
+human and context for the critic — never a blocking gate, and
+never proof: a keyword match can be a comment, a renamed file
+can hide a rewrite, and a touched test file may not test the
+risky line. Honest label: heuristic.
 """
 
 from __future__ import annotations
@@ -47,6 +54,24 @@ RISKY_AREAS: dict[str, tuple[str, ...]] = {
                             "apikey", "private_key"),
 }
 
+# Risky areas whose effect a code revert does not undo once the
+# change has shipped or run, and what exactly survives the revert.
+# The other risky areas (auth, concurrency, untrusted-input
+# parsing) are still risky, but reverting the code restores the
+# prior behavior, so they classify as reversible-with-care.
+IRREVERSIBLE_AREAS: dict[str, str] = {
+    "deletion": "data or files deleted once this runs are not "
+                "restored by reverting the code",
+    "migration/schema": "a migration that has run is not undone "
+                        "by reverting the code; it needs a "
+                        "down-migration or a restore",
+    "payment/money": "charges or refunds already issued are not "
+                     "undone by reverting the code",
+    "secrets/credentials": "a secret exposed by this change "
+                           "stays exposed after a revert; it "
+                           "must be rotated",
+}
+
 _TEST_PARTS = {"tests", "test", "spec", "__tests__"}
 _PROSE_SUFFIXES = (".md", ".txt", ".rst")
 
@@ -67,6 +92,54 @@ def _strip_prefix(path: str) -> str:
     if path.startswith(("a/", "b/")):
         path = path[2:]
     return path
+
+
+def classify_reversibility(risky_areas: dict,
+                           has_evidence: bool) -> tuple[str, list[str], str]:
+    """Reversibility of a change, from its risky areas.
+
+    Returns ``(reversibility, irreversible_areas, note)`` where
+    reversibility is ``reversible``, ``hard-to-reverse``, or
+    ``unknown``. ``has_evidence`` is False when the diff carried
+    nothing usable (empty or unparseable): with no evidence the
+    honest answer is ``unknown``, never silently ``reversible`` —
+    unless an irreversible area was still detected, which is
+    evidence enough to slow down. The note says in plain English
+    what a revert would not undo and what extra care is warranted.
+    """
+    irreversible = sorted(a for a in risky_areas
+                          if a in IRREVERSIBLE_AREAS)
+    if irreversible:
+        consequences = "; ".join(IRREVERSIBLE_AREAS[a]
+                                 for a in irreversible)
+        care = ["a human should review this part before it is kept"]
+        if {"deletion", "migration/schema"} & set(irreversible):
+            care.append("have a backup and a rollback/restore plan "
+                        "before it runs")
+        if "secrets/credentials" in irreversible:
+            care.append("plan to rotate any credential it touches")
+        note = (f"Hard to reverse: {consequences}. Extra care: "
+                + "; ".join(care) + ".")
+        return "hard-to-reverse", irreversible, note
+    if not has_evidence:
+        return ("unknown", [],
+                "Reversibility unknown: the diff carried no usable "
+                "evidence (empty or unparseable), so this must not "
+                "be treated as reversible. Check what actually "
+                "changed before keeping it.")
+    if risky_areas:
+        areas = ", ".join(sorted(risky_areas))
+        return ("reversible", [],
+                f"Reversible but risky ({areas}): reverting the "
+                "code restores the prior behavior, so recovery is "
+                "a revert — but a break here still costs trust or "
+                "correctness until it is noticed, so it warrants "
+                "care: a test that would catch it breaking and a "
+                "close review before it is kept.")
+    return ("reversible", [],
+            "Reversible: no risky areas detected, so reverting "
+            "the code undoes this change. Normal checks are "
+            "enough; move fast.")
 
 
 def analyze_diff(diff_text: str) -> dict:
@@ -149,6 +222,13 @@ def analyze_diff(diff_text: str) -> dict:
                     risky["deletion"].append(path)
 
     warning = bool(risky) and not test_files
+    # Evidence means the diff actually showed a change: at least
+    # one file with changed lines, or a deleted file. File headers
+    # alone (a binary or mode-only change, or text that never
+    # parsed as a diff) prove nothing about reversibility.
+    has_evidence = bool(added or removed or deleted)
+    reversibility, irreversible_areas, note = classify_reversibility(
+        risky, has_evidence)
     return {
         "files_changed": files,
         "file_count": len(files),
@@ -161,5 +241,8 @@ def analyze_diff(diff_text: str) -> dict:
         "verdict": "warning" if warning else "ok",
         "message": ("risky logic changed without a test change"
                     if warning else "ok"),
+        "reversibility": reversibility,
+        "irreversible_areas": irreversible_areas,
+        "reversibility_note": note,
         "heuristic": True,
     }

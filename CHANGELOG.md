@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.5.15 — 2026-12-18
+
+Every change is classified by whether a revert would undo it.
+524 tests.
+
+**Reversibility classification (`restraint.py`, `factory.py`,
+`report.py`).** Move fast where recovery is easy, slow down
+where it is not: the change-restraint report now also classifies
+the run's change as `reversible` (no risky areas, or only areas
+whose breakage a code revert undoes — auth, concurrency,
+untrusted-input parsing; the note still asks for care there),
+`hard-to-reverse` (deletion, migration/schema, payment/money,
+or secrets/credentials — effects that survive a revert once the
+change has shipped or run: deleted data is not restored, a run
+migration needs a down-migration or restore, issued charges are
+not undone, an exposed secret must be rotated), or `unknown`
+when the diff carried no usable evidence (empty or unparseable),
+which is never silently reported as reversible. The report
+carries the `reversibility` field, the `irreversible_areas` that
+drove it, and a plain-English `reversibility_note` naming what a
+revert would not undo and the extra care warranted — human
+review before keep, a backup and rollback/restore plan for
+deletions and migrations, rotation for credentials. It is shown
+to the critic, who is told to scrutinize hard-to-reverse parts
+hardest, and in the run report's Change restraint section;
+restraint events recorded before this release render with
+reversibility honestly shown as unknown/not recorded. No gate
+changes: classification is labelling and context, the existing
+verdict semantics are unchanged, and it remains a heuristic over
+the same path/keyword areas — a keyword in a comment can mark a
+change hard-to-reverse, and a deletion spelled a way the
+keywords miss still reads reversible, so the label directs
+attention rather than proving safety.
+
 ## 0.5.14 — 2026-12-17
 
 Every terminal stop records whether it is retryable or

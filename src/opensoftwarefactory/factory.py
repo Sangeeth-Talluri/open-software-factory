@@ -1221,6 +1221,19 @@ TODO (human): review this auto-filed draft before running it.
             f"risky areas: "
             f"{', '.join(restraint['risky_areas']) or 'none detected'}; "
             f"verdict: {restraint['message']}.\n"
+            # Reversibility (v0.5.15): where recovery is not a
+            # revert, the critic scrutinizes hardest — a finding
+            # there is the one a later revert cannot fix.
+            f"Reversibility: {restraint['reversibility']}"
+            + (f" (irreversible areas: "
+               f"{', '.join(restraint['irreversible_areas'])})"
+               if restraint["irreversible_areas"] else "")
+            + f". {restraint['reversibility_note']}"
+            + (" Scrutinize the hard-to-reverse parts hardest.\n"
+               if restraint["reversibility"] == "hard-to-reverse"
+               else " Do not assume this change is reversible.\n"
+               if restraint["reversibility"] == "unknown"
+               else "\n")
         )
         if design_text:
             prompt += (f"\n## Design (written before the build; check the "

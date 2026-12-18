@@ -311,6 +311,23 @@ def render_report(store: Store, run_id: int, item: WorkItem,
             lines.append(f"- Risky area **{area}**: {', '.join(paths)}")
         if not r.get("risky_areas"):
             lines.append("- Risky areas touched: none detected")
+        # Reversibility (v0.5.15). Runs recorded before it existed
+        # have no such fields: say so honestly instead of implying
+        # the change was reversible.
+        if r.get("reversibility"):
+            irreversible = r.get("irreversible_areas") or []
+            lines.append(
+                f"- Reversibility: **{r['reversibility']}**"
+                + (f" (irreversible areas: {', '.join(irreversible)})"
+                   if irreversible else ""))
+            if r.get("reversibility_note"):
+                lines.append(f"- {r['reversibility_note']}")
+        else:
+            lines.append(
+                "- Reversibility: **unknown** — not recorded for "
+                "this run (it predates reversibility "
+                "classification); judge from the risky areas above, "
+                "and do not assume a revert would undo it")
     proposed = [e["detail"].get("rule") for e in events
                 if e["stage"] == "rules" and e["kind"] == "proposed"]
     proposed = [p for p in proposed if p]
