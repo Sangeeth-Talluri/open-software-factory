@@ -55,7 +55,7 @@ from .notify import notify_event
 from .outputs import evidence_for_critic, index_output
 from .pr import open_pr
 from .ratchet import Ratchet
-from .restraint import analyze_diff
+from .restraint import analyze_diff, review_coverage
 from .rules import load_rules, rule_file_warnings
 from .stops import classify_stop
 from .store import Store
@@ -1195,6 +1195,17 @@ TODO (human): review this auto-filed draft before running it.
         # report and shown to the critic as context — a warning,
         # never a gate; the mechanical gates above decide.
         restraint = analyze_diff(self._diff_for_restraint(workspace))
+        # Review scrutiny (v0.5.16): the restraint report derives
+        # how many review seats the change calls for; the factory
+        # seats its one cross-family critic. Record required vs
+        # actually seated and label any shortfall degraded —
+        # derivation and labelling only, no extra model calls,
+        # no gate change.
+        restraint["review_seats_actual"] = 1
+        coverage = review_coverage(
+            restraint["review_seats_required"], 1)
+        restraint["review_coverage"] = coverage["status"]
+        restraint["review_coverage_note"] = coverage["note"]
         log.event("restraint", "report", restraint)
         prompt = (
             "You are the critic in a software factory. You run on a different "
@@ -1234,6 +1245,19 @@ TODO (human): review this auto-filed draft before running it.
                else " Do not assume this change is reversible.\n"
                if restraint["reversibility"] == "unknown"
                else "\n")
+            # Review scrutiny (v0.5.16): how many seats this
+            # change calls for, and that this critic is the only
+            # one seated. When coverage is degraded the critic
+            # preserves its strongest dissent as its own finding
+            # instead of smoothing it away — the missing seats
+            # cannot speak, so the seated one must not pretend
+            # consensus.
+            + f"{restraint['review_scrutiny_note']} "
+              f"{restraint['review_coverage_note']}\n"
+            + ("You are the only seated reviewer: state your "
+               "strongest dissenting concern as its own finding; "
+               "do not soften or merge it away.\n"
+               if restraint["review_coverage"] != "full" else "")
         )
         if design_text:
             prompt += (f"\n## Design (written before the build; check the "
@@ -1257,6 +1281,13 @@ TODO (human): review this auto-filed draft before running it.
         findings = _parse_findings(completion.text)
         log.event("critic", "review",
                   {"family": self.critic_provider.family,
+                   "review_scrutiny_level":
+                       restraint["review_scrutiny_level"],
+                   "review_seats_required":
+                       restraint["review_seats_required"],
+                   "review_seats_actual":
+                       restraint["review_seats_actual"],
+                   "review_coverage": restraint["review_coverage"],
                    "findings": [{"severity": f.severity, "message": f.message} for f in findings]})
         return findings
 

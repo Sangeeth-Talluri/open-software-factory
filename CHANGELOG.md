@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.5.16 — 2026-12-19
+
+Review scrutiny scales with irreversibility.
+537 tests.
+
+**Review-seat derivation and coverage labelling
+(`restraint.py`, `factory.py`, `report.py`).** The v0.5.15
+reversibility classification now drives how much review a
+change calls for, derived mechanically from the same restraint
+report — no model call. `light` (1 review seat) for a small
+reversible change (at most 3 files and 100 changed lines, no
+risky areas); `standard` (2 seats) for a reversible change that
+is risky or larger than small; `upfront` (3 seats, seated
+upfront before the change is kept or runs) for a
+hard-to-reverse change — deletion, migration/schema,
+payment/money, secrets/credentials — because a later revert
+cannot undo it; and `unproven` (2 seats, at least standard,
+never single-seat or treated as safe) when reversibility is
+unknown or unrecognized. The restraint report carries
+`review_scrutiny_level`, `review_seats_required`,
+`review_scrutiny_timing`, and a plain-English
+`review_scrutiny_note`. The factory seats its one cross-family
+critic, records `review_seats_actual` and the resulting
+`review_coverage` (`full`, `degraded`, or `unproven` when a
+count was not recorded) in the restraint event, the critic
+event, the critic prompt, and the run report's Change restraint
+section; restraint events recorded before this release render
+with scrutiny honestly shown as unproven/not recorded. When
+coverage is degraded, the critic is told it is the only seated
+reviewer and must state its strongest dissenting concern as its
+own finding, not soften or merge it away. No gate changes and
+no extra model calls: this derives and labels the scrutiny a
+change calls for, it does not seat the extra reviewers — a run
+can still be kept with degraded coverage, and seating the
+remaining reviewers before merge stays a human act, directed by
+the label. It inherits the reversibility heuristic's limits: a
+keyword in a comment can demand three seats, and a deletion
+spelled a way the keywords miss can still read light, so the
+seat count directs attention rather than proving the review was
+sufficient.
+
 ## 0.5.15 — 2026-12-18
 
 Every change is classified by whether a revert would undo it.

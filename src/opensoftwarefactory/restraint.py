@@ -1,4 +1,5 @@
-"""Change-restraint report for a run's diff (v0.5.8, v0.5.15).
+"""Change-restraint report for a run's diff (v0.5.8, v0.5.15,
+v0.5.16).
 
 Reuse first, smallest change that works: a change is restrained
 not when it adds few lines, but when the risky logic it touches
@@ -17,11 +18,20 @@ reverting the code undoes the change; ``hard-to-reverse`` means
 some part's effect survives a revert once it has shipped or run
 (a deletion, a migration, a charge, an exposed secret);
 ``unknown`` means the diff carried no usable evidence, and is
-never silently reported as reversible. It is a report for the
-human and context for the critic — never a blocking gate, and
-never proof: a keyword match can be a comment, a renamed file
-can hide a rewrite, and a touched test file may not test the
-risky line. Honest label: heuristic.
+never silently reported as reversible. Review scrutiny scales
+with that classification (v0.5.16): one review seat for a small
+reversible change, two (standard) for a risky or larger
+reversible change, three seated upfront for a hard-to-reverse
+change, and ``unproven`` — at least standard, never single-seat
+— when reversibility is unknown. The derivation is mechanical
+and calls no model: the factory seats its one critic, records
+required versus actually seated, and labels coverage
+``degraded`` when fewer seats were seated than required, rather
+than claiming the full scrutiny happened. It is a report for
+the human and context for the critic — never a blocking gate,
+and never proof: a keyword match can be a comment, a renamed
+file can hide a rewrite, and a touched test file may not test
+the risky line. Honest label: heuristic.
 """
 
 from __future__ import annotations
@@ -74,6 +84,14 @@ IRREVERSIBLE_AREAS: dict[str, str] = {
 
 _TEST_PARTS = {"tests", "test", "spec", "__tests__"}
 _PROSE_SUFFIXES = (".md", ".txt", ".rst")
+
+# A reversible change earns single-seat (light) scrutiny only
+# when it is also small: at most this many files and changed
+# lines, and no risky areas. Anything larger, or risky at all,
+# is standard scrutiny. The bounds are deliberately plain so a
+# reader can check the derivation by eye.
+SMALL_MAX_FILES = 3
+SMALL_MAX_LINES = 100
 
 
 def is_test_path(path: str) -> bool:
@@ -140,6 +158,131 @@ def classify_reversibility(risky_areas: dict,
             "Reversible: no risky areas detected, so reverting "
             "the code undoes this change. Normal checks are "
             "enough; move fast.")
+
+
+def derive_review_scrutiny(reversibility: str, risky_areas,
+                           irreversible_areas, file_count: int,
+                           lines_changed: int) -> dict:
+    """Review seats a change calls for, from its reversibility.
+
+    Deterministic, no model call. Returns ``level``,
+    ``seats_required``, ``timing``, and a plain-English ``note``:
+
+    - ``light`` / 1 seat — small (within ``SMALL_MAX_FILES`` /
+      ``SMALL_MAX_LINES``), reversible, no risky areas.
+    - ``standard`` / 2 seats — reversible but risky, or larger
+      than the small bound.
+    - ``upfront`` / 3 seats — hard-to-reverse: the extra
+      reviewers are seated upfront, before the change is kept
+      or runs, because a later revert cannot undo it.
+    - ``unproven`` / 2 seats — reversibility unknown (or any
+      unrecognized value): never treated as safe, never
+      single-seat; at least standard scrutiny until evidence
+      shows the change is reversible.
+
+    This derives what scrutiny is *required*; it does not seat
+    anyone. ``review_coverage`` compares required with actually
+    seated and labels any shortfall degraded.
+    """
+    risky = sorted(risky_areas) if risky_areas else []
+    if reversibility == "hard-to-reverse":
+        areas = (", ".join(sorted(irreversible_areas))
+                 if irreversible_areas else "not named")
+        return {
+            "level": "upfront",
+            "seats_required": 3,
+            "timing": "upfront, before it is kept or runs",
+            "note": (f"Review scrutiny: upfront — 3 review seats "
+                     f"required, seated upfront before this is "
+                     f"kept or runs, because it is "
+                     f"hard-to-reverse ({areas}) and a later "
+                     f"revert cannot undo it. One critic pass is "
+                     f"not the full scrutiny this change calls "
+                     f"for."),
+        }
+    if reversibility != "reversible":
+        return {
+            "level": "unproven",
+            "seats_required": 2,
+            "timing": "before it is kept",
+            "note": ("Review scrutiny: unproven — reversibility "
+                     "is unknown, so this must not be treated as "
+                     "safe or single-seat. At least standard "
+                     "scrutiny (2 review seats) is required "
+                     "before it is kept, until evidence shows "
+                     "what actually changed and that a revert "
+                     "would undo it."),
+        }
+    if risky or file_count > SMALL_MAX_FILES \
+            or lines_changed > SMALL_MAX_LINES:
+        reasons = []
+        if risky:
+            reasons.append(f"risky areas ({', '.join(risky)})")
+        if file_count > SMALL_MAX_FILES \
+                or lines_changed > SMALL_MAX_LINES:
+            reasons.append(
+                f"size ({file_count} file(s), {lines_changed} "
+                f"changed line(s); small is at most "
+                f"{SMALL_MAX_FILES} files / {SMALL_MAX_LINES} "
+                f"lines)")
+        return {
+            "level": "standard",
+            "seats_required": 2,
+            "timing": "before it is kept",
+            "note": (f"Review scrutiny: standard — 2 review "
+                     f"seats required before this is kept: "
+                     f"reversible, but {' and '.join(reasons)}."),
+        }
+    return {
+        "level": "light",
+        "seats_required": 1,
+        "timing": "before it is kept",
+        "note": (f"Review scrutiny: light — 1 review seat is "
+                 f"enough: small ({file_count} file(s), "
+                 f"{lines_changed} changed line(s)), reversible, "
+                 f"and no risky areas detected."),
+    }
+
+
+def review_coverage(seats_required, seats_actual) -> dict:
+    """Required review seats versus seats actually seated.
+
+    ``full`` when at least the required seats were seated,
+    ``degraded`` when fewer were — the shortfall is labelled,
+    never rounded up to complete — and ``unproven`` when either
+    number was not recorded, so coverage cannot be claimed.
+    """
+    if not isinstance(seats_required, int) \
+            or isinstance(seats_required, bool) \
+            or seats_required < 1 \
+            or not isinstance(seats_actual, int) \
+            or isinstance(seats_actual, bool) \
+            or seats_actual < 0:
+        return {
+            "status": "unproven",
+            "note": ("Review coverage: unproven — the seats "
+                     "required and/or actually seated were not "
+                     "recorded, so full scrutiny must not be "
+                     "assumed."),
+        }
+    if seats_actual >= seats_required:
+        return {
+            "status": "full",
+            "note": (f"Review coverage: full — {seats_actual} of "
+                     f"{seats_required} required review seat(s) "
+                     f"seated."),
+        }
+    missing = seats_required - seats_actual
+    return {
+        "status": "degraded",
+        "note": (f"Review coverage: degraded — only "
+                 f"{seats_actual} of {seats_required} required "
+                 f"review seat(s) seated. Seat {missing} more "
+                 f"reviewer(s) before this is kept or merged; "
+                 f"until then the strongest dissenting finding "
+                 f"must be preserved as its own finding, not "
+                 f"smoothed away."),
+    }
 
 
 def analyze_diff(diff_text: str) -> dict:
@@ -229,6 +372,9 @@ def analyze_diff(diff_text: str) -> dict:
     has_evidence = bool(added or removed or deleted)
     reversibility, irreversible_areas, note = classify_reversibility(
         risky, has_evidence)
+    scrutiny = derive_review_scrutiny(
+        reversibility, risky, irreversible_areas, len(files),
+        added + removed)
     return {
         "files_changed": files,
         "file_count": len(files),
@@ -244,5 +390,9 @@ def analyze_diff(diff_text: str) -> dict:
         "reversibility": reversibility,
         "irreversible_areas": irreversible_areas,
         "reversibility_note": note,
+        "review_scrutiny_level": scrutiny["level"],
+        "review_seats_required": scrutiny["seats_required"],
+        "review_scrutiny_timing": scrutiny["timing"],
+        "review_scrutiny_note": scrutiny["note"],
         "heuristic": True,
     }

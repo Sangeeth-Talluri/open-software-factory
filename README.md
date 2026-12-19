@@ -92,6 +92,22 @@ the result harder than most teams check a pull request:
   configured independently, and the factory refuses to run when the
   critic's family equals the builder's — including after escalation.
   Findings split into **blocking** (stop the pipeline) and **advisory**.
+- **Review scrutiny scaled to reversibility.** Every change is
+  classified by whether a revert would undo it, and the restraint
+  report derives how many review seats that calls for: 1 (light)
+  for a small reversible change, 2 (standard) for a reversible
+  change that is risky or larger than small, 3 seated upfront —
+  before it is kept or runs — for a hard-to-reverse change
+  (deletion, migration/schema, payment/money, secrets/credentials),
+  and `unproven` (at least standard, never single-seat) when
+  reversibility is unknown. The factory seats its one critic and
+  records required versus actually seated in the critic prompt,
+  the critic event, and the run report; when fewer seats were
+  seated than required, coverage is labelled **degraded** and the
+  critic is told to preserve its strongest dissenting concern as
+  its own finding. This is mechanical derivation and labelling —
+  it does not call extra models and is not a gate; seating the
+  remaining reviewers before merge stays a human act.
 - **Escalation.** After a configurable number of consecutive failed
   attempts, the built-in loop's model is swapped for the configured
   escalation model (a stronger one, typically), and the swap is
@@ -626,6 +642,9 @@ harness, model, or intake source unavailable.
 - The critic reads the diff plus changed files and returns JSON
   findings. It is one pass, not the multi-pass specialist review
   (call-graph, operational, behavior-diff) that larger factories run.
+  When review scrutiny requires more seats than the one critic,
+  coverage is labelled degraded rather than claimed complete —
+  the extra seats are derived and recorded, not seated for you.
 - "Kept" means committed on an `osf/<item>-<run>` branch in your
   repo. Since v0.4 the factory can also open a (draft) PR for that
   branch when you enable it — but merging stays with you: merging

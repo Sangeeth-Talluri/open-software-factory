@@ -328,6 +328,38 @@ def render_report(store: Store, run_id: int, item: WorkItem,
                 "this run (it predates reversibility "
                 "classification); judge from the risky areas above, "
                 "and do not assume a revert would undo it")
+        # Review scrutiny (v0.5.16): seats required by the
+        # reversibility classification versus seats actually
+        # seated. Older events carry neither: say unproven
+        # instead of implying one seat was enough.
+        if r.get("review_scrutiny_level"):
+            lines.append(
+                f"- Review scrutiny: "
+                f"**{r['review_scrutiny_level']}** — "
+                f"{r.get('review_seats_required', '?')} review "
+                f"seat(s) required "
+                f"({r.get('review_scrutiny_timing', 'before it is kept')}); "
+                f"{r.get('review_seats_actual', 'not recorded')} "
+                f"seated")
+            if r.get("review_scrutiny_note"):
+                lines.append(f"- {r['review_scrutiny_note']}")
+            if r.get("review_coverage"):
+                lines.append(
+                    f"- Review coverage: "
+                    f"**{r['review_coverage']}**")
+                if r.get("review_coverage_note"):
+                    lines.append(f"- {r['review_coverage_note']}")
+            else:
+                lines.append(
+                    "- Review coverage: **unproven** — seats "
+                    "actually seated were not recorded for this "
+                    "run, so full scrutiny must not be assumed")
+        else:
+            lines.append(
+                "- Review scrutiny: **unproven** — not recorded "
+                "for this run (it predates review-scrutiny "
+                "derivation); do not assume one review seat was "
+                "enough")
     proposed = [e["detail"].get("rule") for e in events
                 if e["stage"] == "rules" and e["kind"] == "proposed"]
     proposed = [p for p in proposed if p]
