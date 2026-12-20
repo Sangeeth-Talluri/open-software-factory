@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from .config import FactoryConfig
+from .holds import hold_state
 from .items import WorkItem
 from .models import canonical_model
 from .stops import STOP_KIND_LABELS, classify_stop
@@ -360,6 +361,51 @@ def render_report(store: Store, run_id: int, item: WorkItem,
                 "for this run (it predates review-scrutiny "
                 "derivation); do not assume one review seat was "
                 "enough")
+    # Holds (v0.5.17): when a caller recorded hold/refusal
+    # records on the run's events — a ``holds`` list in an
+    # event's detail, or a single record as the detail of a
+    # ``holds``-stage event — label each one's state (human
+    # hold / integrity stop / stale or active refusal /
+    # released / unknown) from its recorded fields. Recording
+    # holds is the caller's job; this only labels what was
+    # recorded, and a run with no hold records renders exactly
+    # as before. Event-level ``current_head`` /
+    # ``followup_clean`` in the same detail supply the
+    # comparison a machine refusal needs.
+    hold_rows = []
+    for e in events:
+        det = e["detail"] if isinstance(e["detail"], dict) else {}
+        records = det.get("holds")
+        if isinstance(records, list):
+            pairs = [(r, det) for r in records]
+        elif e["stage"] == "holds" and det.get("kind"):
+            pairs = [(det, det)]
+        else:
+            continue
+        for record, ctx in pairs:
+            state = hold_state(
+                record,
+                current_head=ctx.get("current_head"),
+                followup_clean=ctx.get("followup_clean"))
+            detail_text = (record.get("detail")
+                           if isinstance(record, dict) else None)
+            hold_rows.append((state, detail_text))
+    if hold_rows:
+        blocking = sum(1 for s, _ in hold_rows if s["blocking"])
+        lines += ["", "## Holds", "",
+                  f"**{blocking} of {len(hold_rows)} recorded "
+                  "hold(s) still block** (classified mechanically "
+                  "from the recorded fields; a human hold and an "
+                  "integrity stop are never released by a new "
+                  "HEAD, a stale machine refusal is superseded "
+                  "only by a clean follow-up at a new HEAD, and "
+                  "missing evidence blocks)."]
+        for state, detail_text in hold_rows:
+            label = "blocking" if state["blocking"] else "not blocking"
+            lines.append(
+                f"- **{state['state']}** ({label})"
+                + (f" — {detail_text}" if detail_text else "")
+                + f": {state['note']}")
     proposed = [e["detail"].get("rule") for e in events
                 if e["stage"] == "rules" and e["kind"] == "proposed"]
     proposed = [p for p in proposed if p]

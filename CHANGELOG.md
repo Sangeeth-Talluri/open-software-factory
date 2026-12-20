@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.5.17 — 2026-12-20
+
+A human hold, an integrity stop, and a stale refusal are
+different states.
+550 tests.
+
+**Hold-state classification (`holds.py`, `report.py`).** Review
+and shipping systems confuse three states that have different
+release rules, so a recorded hold/refusal now classifies
+mechanically from its recorded fields — no model call, no gate
+weakened. `human-hold`: enforced across commits until a
+recorded human lift; a new HEAD and clean follow-up checks do
+not release it, and a machine value in `lifted_by` is not a
+lift. `integrity-stop`: locked; only a recorded human decision
+after a recorded investigation releases it, never
+auto-superseded by a new HEAD or clean checks — a lift recorded
+without an investigation stays locked. `stale-refusal`: a
+machine refusal recorded against an older HEAD, superseded by a
+clean follow-up at a new HEAD, no longer blocks; the failed
+evaluation behind it stays on the record as a lead, never a
+check weakened to pass. `active-refusal`: a machine refusal at
+the current HEAD, or with follow-up checks not clean, still
+blocks. `released`: a recorded human lift is present (with the
+investigation, for an integrity stop). `unknown`: missing or
+unrecognized evidence — no kind, no recorded HEAD to compare,
+no follow-up result — treated as blocking, never silently
+released, the same conservative rule stop classification
+applies to unexplained stops. `hold_state(record,
+current_head=None, followup_clean=None)` returns the state,
+whether it blocks, and a plain-English note; `hold_states` and
+`blocking_holds` apply it to a list. Hold records a caller
+records on a run's events (a `holds` list in an event's detail,
+or a single record as a `holds`-stage event's detail, with
+event-level `current_head` / `followup_clean`) are labelled in
+the run report's new Holds section with a still-blocking count;
+runs with no hold records render exactly as before. Honest
+limits: classification is only as good as the recorded fields —
+a hold recorded without its kind, or a refusal without the HEAD
+it refused, is `unknown` and blocks until a human supplies the
+evidence or lifts it on the record — and this labels and
+blocks, it does not create holds: recording them, and acting on
+a blocking label before merge, stays the caller's and the
+human's job.
+
 ## 0.5.16 — 2026-12-19
 
 Review scrutiny scales with irreversibility.

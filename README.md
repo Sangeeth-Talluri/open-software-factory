@@ -10,14 +10,14 @@
 </p>
 
 <p align="center">
-  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-511%20passing-brightgreen.svg" alt="Tests: 511 passing"></a>
+  <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/tests-550%20passing-brightgreen.svg" alt="Tests: 550 passing"></a>
   <a href="docs/DEMO.md"><img src="https://img.shields.io/badge/coverage-90%25-brightgreen.svg" alt="Coverage: 90%"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10+-blue.svg" alt="Python 3.10+"></a>
 </p>
 
 <p align="center">
-  <em>The tests badge records a local run — 511 passing, see <a href="docs/DEMO.md">docs/DEMO.md</a>.
+  <em>The tests badge records a local run — 550 passing.
   A GitHub Actions workflow is not in this repo yet, so there is no live CI status to show.</em>
 </p>
 
@@ -130,6 +130,23 @@ the result harder than most teams check a pull request:
   unknown evidence is `permanent`, never silently retryable. The
   kind shows in the run report, `osf status`, and board cards, and
   `osf resume` refuses to auto-requeue a permanent stop.
+- **Hold states.** A human ship-hold, a tamper/integrity stop, and
+  a stale machine refusal are different states with different
+  release rules, classified mechanically from recorded fields
+  (`holds.py`): a human hold stays enforced across commits until a
+  recorded human lift (a new HEAD does not release it); an
+  integrity stop stays locked until a recorded human decision
+  after a recorded investigation, never auto-superseded; a machine
+  refusal recorded against an old HEAD is `stale-refusal` —
+  superseded, not blocking — only when a clean follow-up at a new
+  HEAD is recorded, and `active-refusal` (still blocking) at the
+  current HEAD or with follow-up checks not clean. Missing
+  evidence is `unknown` and blocks, never silently released. The
+  failed evaluation behind a refusal stays on the record as a
+  lead, never a check weakened to pass. Hold records a caller
+  records on a run's events are labelled in the run report's
+  Holds section; recording holds is the caller's job — this
+  labels and blocks, it does not create holds.
 - **Post-keep verification.** After a keep verdict, the factory
   re-runs the item's measure (after an optional delay) and records
   whether the signal improved, held, or regressed. A regression
@@ -600,7 +617,7 @@ harness, model, or intake source unavailable.
   adapters, the tracking / board / memory layers, and the v0.4
   additions (dependencies, budgets, PR stage, notifications,
   behavior fixtures, doctor, draft, dry-run) are implemented
-  and tested (511 tests, including end-to-end
+  and tested (550 tests, including end-to-end
   kept/rejected runs and a proven-parallel wave).
 - The eval layer is verified end-to-end on scripted providers:
   the starter suite resolves 5/5 cases (10/10 reps at k=2), the
