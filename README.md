@@ -147,6 +147,19 @@ the result harder than most teams check a pull request:
   records on a run's events are labelled in the run report's
   Holds section; recording holds is the caller's job — this
   labels and blocks, it does not create holds.
+- **Recorded text cannot forge the report.** Titles, verdict
+  details, event summaries, check reasons, model ids, file paths,
+  hold details, and proposed rules can all carry agent-generated
+  text, so the run report escapes and bounds every recorded field
+  before rendering it as markdown: newlines collapse (a finding
+  cannot forge its own heading or verdict line), HTML and markdown
+  controls are escaped (no raw HTML, links, images, or
+  table-breaking pipes), invisible Unicode is stripped, and
+  over-long fields are truncated with a marker naming the original
+  length. The spec is reproduced whole inside a fence longer than
+  any backtick run it contains. The state DB keeps the original
+  text untouched — only the rendering is escaped, and no gate
+  changes.
 - **Post-keep verification.** After a keep verdict, the factory
   re-runs the item's measure (after an optional delay) and records
   whether the signal improved, held, or regressed. A regression

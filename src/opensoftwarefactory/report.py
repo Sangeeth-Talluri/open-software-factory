@@ -3,10 +3,27 @@
 The report is the run's own record — stages, check results with
 checked-counts, the revert test, critic findings, the verdict, and
 any rule the run proposes adding to rules/.
+
+Recorded text is untrusted at render time (v0.5.18): titles,
+verdict details, event summaries, check reasons, model ids, file
+paths, hold details, and proposed rules can all carry
+agent-generated or otherwise hostile text, so every recorded
+field is escaped and bounded before it enters the markdown —
+newlines collapse (a finding cannot forge its own heading or
+verdict line), HTML and markdown controls are escaped (no raw
+HTML, links, images, or table-breaking pipes), invisible
+Unicode is stripped, and over-long fields are truncated with an
+explicit marker naming the original length. The state DB keeps
+the original text untouched; only the rendering is escaped. The
+spec itself is reproduced in a fenced block whose fence is
+longer than any backtick run inside it, so spec text cannot
+break out into report structure either.
 """
 
 from __future__ import annotations
 
+import html
+import re
 import time
 from pathlib import Path
 
@@ -14,8 +31,57 @@ from .config import FactoryConfig
 from .holds import hold_state
 from .items import WorkItem
 from .models import canonical_model
+from .sanitize import sanitize_untrusted_text
 from .stops import STOP_KIND_LABELS, classify_stop
 from .store import Store
+
+# Per-field render bounds (characters, before escaping). A field
+# longer than its bound is truncated with a marker naming the
+# original length — bounded, never silently cut.
+REPORT_FIELD_LIMIT = 500
+REPORT_LIST_LIMIT = 1000
+REPORT_EVENT_LIMIT = 220
+
+_MARKDOWN_CONTROLS = "\\`*[]|~"
+# An underscore between word characters (snake_case, a file path)
+# cannot open emphasis in markdown and stays readable; any other
+# underscore can, so it is escaped.
+_EMPHASIS_UNDERSCORE = re.compile(
+    r"(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])")
+
+
+def escape_report_text(value, limit: int = REPORT_FIELD_LIMIT) -> str:
+    """Escape one recorded field for the markdown report.
+
+    Collapses all whitespace (including newlines) to single
+    spaces, strips invisible Unicode, bounds the length with an
+    explicit truncation marker, and escapes HTML (``<>&``) and
+    markdown controls (backslash, backtick, ``*``, ``[]``, ``|``,
+    ``~``, emphasis-capable ``_``). ``None`` renders empty. The
+    recorded value in the DB is never changed — this is
+    rendering only."""
+    if value is None:
+        return ""
+    text, _stripped = sanitize_untrusted_text(str(value))
+    text = " ".join(text.split())
+    truncated_from = None
+    if len(text) > limit:
+        truncated_from = len(text)
+        text = text[:limit].rstrip()
+    text = html.escape(text, quote=False)
+    for ch in _MARKDOWN_CONTROLS:
+        text = text.replace(ch, "\\" + ch)
+    text = _EMPHASIS_UNDERSCORE.sub(r"\\_", text)
+    if truncated_from is not None:
+        text += f" … [truncated: {truncated_from} chars total]"
+    return text
+
+
+def _joined(values, limit: int = REPORT_LIST_LIMIT) -> str:
+    """A recorded list (paths, model ids) as one escaped,
+    bounded comma-joined field."""
+    return escape_report_text(
+        ", ".join(str(v) for v in values), limit=limit)
 
 VERDICT_EMOJI = {
     "kept": "✅ kept",
@@ -171,14 +237,23 @@ def render_report(store: Store, run_id: int, item: WorkItem,
         stop_kind = run.get("stop_kind") or classify_stop(
             verdict, detail, events)
     checks = store.run_checks(run_id)
+    # Every recorded/agent-generated field below passes through
+    # escape_report_text (v0.5.18): escaped, single-line, and
+    # bounded, so recorded text cannot forge report structure
+    # or inject HTML/markdown. Factory-authored labels are the
+    # only raw markdown in the report.
+    esc = escape_report_text
     lines = [
-        f"# Factory run {run_id} — {item.id}: {item.title}",
+        f"# Factory run {run_id} — {esc(item.id)}: {esc(item.title)}",
         "",
-        f"**Verdict:** {VERDICT_EMOJI.get(verdict, verdict)} — {detail}",
-        f"**Stop kind:** {STOP_KIND_LABELS.get(stop_kind, stop_kind)}",
-        f"**Harness:** {run.get('harness')} · **Build model family:** "
-        f"{run.get('build_family')} · **Critic model family:** {run.get('critic_family')}",
-        f"**Attempts:** {run.get('attempts')}",
+        f"**Verdict:** {esc(VERDICT_EMOJI.get(verdict, verdict))}"
+        f" — {esc(detail)}",
+        f"**Stop kind:** "
+        f"{esc(STOP_KIND_LABELS.get(stop_kind, stop_kind))}",
+        f"**Harness:** {esc(run.get('harness'))} · "
+        f"**Build model family:** {esc(run.get('build_family'))} · "
+        f"**Critic model family:** {esc(run.get('critic_family'))}",
+        f"**Attempts:** {esc(run.get('attempts'))}",
         "",
         "## Stages",
         "",
@@ -186,16 +261,20 @@ def render_report(store: Store, run_id: int, item: WorkItem,
     for e in events:
         ts = time.strftime("%H:%M:%S", time.localtime(e["ts"]))
         det = e["detail"]
-        summary = ", ".join(f"{k}={v}" for k, v in det.items())[:220]
-        lines.append(f"- `{ts}` **{e['stage']} / {e['kind']}** — {summary}")
+        summary = esc(", ".join(f"{k}={v}" for k, v in det.items()),
+                      limit=REPORT_EVENT_LIMIT)
+        lines.append(f"- `{ts}` **{esc(e['stage'])} / "
+                     f"{esc(e['kind'])}** — {summary}")
     lines += ["", "## Checks", ""]
     if checks:
         lines.append("| Check | Exit | Checked | Passed | Note |")
         lines.append("| --- | --- | --- | --- | --- |")
         for c in checks:
             lines.append(
-                f"| {c['name']} | {c['exit_code']} | {c['checked_count']} | "
-                f"{'yes' if c['passed'] else 'NO'} | {c['reason']} |"
+                f"| {esc(c['name'])} | {c['exit_code']} | "
+                f"{c['checked_count']} | "
+                f"{'yes' if c['passed'] else 'NO'} | "
+                f"{esc(c['reason'])} |"
             )
     else:
         lines.append("(no checks ran)")
@@ -222,8 +301,8 @@ def render_report(store: Store, run_id: int, item: WorkItem,
                               f"(checked {row['checked_count']})")
                 else:
                     status = f"proof FAILED ({row['reason']})"
-            lines.append(f"{i + 1}. {crit.text} "
-                         f"[proof: {crit.proof}] — {status}")
+            lines.append(f"{i + 1}. {esc(crit.text)} "
+                         f"[proof: {esc(crit.proof)}] — {esc(status)}")
     usage_rows = store.run_usage(run_id)
     if usage_rows:
         totals = store.usage_totals(run_id)
@@ -239,8 +318,9 @@ def render_report(store: Store, run_id: int, item: WorkItem,
         for u in summary["requests"]:
             cost = f"{u['cost_usd']:.4f}" if u["cost_usd"] is not None else "unknown"
             lines.append(
-                f"| {u['stage']} | {u['model']} | {u['canonical_model']} | "
-                f"{u['family']} | {u['input_tokens']} | "
+                f"| {esc(u['stage'])} | {esc(u['model'])} | "
+                f"{esc(u['canonical_model'])} | "
+                f"{esc(u['family'])} | {u['input_tokens']} | "
                 f"{u['output_tokens']} | {cost} |"
             )
         lines += ["", "**Cost summary (by stage):**", "",
@@ -250,7 +330,8 @@ def render_report(store: Store, run_id: int, item: WorkItem,
             scost = (f"{s['cost_usd']:.4f}" if s["cost_usd"] is not None
                      else "unpriced")
             lines.append(
-                f"| {s['stage']} | {s['calls']} | {s['input_tokens']} | "
+                f"| {esc(s['stage'])} | {s['calls']} | "
+                f"{s['input_tokens']} | "
                 f"{s['output_tokens']} | {s['total_tokens']} | {scost} |")
         lines += ["", "**Cost summary (by canonical model):**", "",
                   "| Canonical model | Recorded id(s) | Calls | Input | Output | Total tokens | Cost (USD) |",
@@ -259,7 +340,8 @@ def render_report(store: Store, run_id: int, item: WorkItem,
             gcost = (f"{g['cost_usd']:.4f}" if g["cost_usd"] is not None
                      else "unpriced")
             lines.append(
-                f"| {g['canonical_model']} | {', '.join(g['models'])} | "
+                f"| {esc(g['canonical_model'])} | "
+                f"{_joined(g['models'])} | "
                 f"{g['calls']} | {g['input_tokens']} | "
                 f"{g['output_tokens']} | {g['total_tokens']} | {gcost} |")
         if summary["priced"]:
@@ -296,20 +378,22 @@ def render_report(store: Store, run_id: int, item: WorkItem,
     if restraint:
         r = restraint[-1]
         lines += ["", "## Change restraint", "",
-                  f"**{r.get('verdict', 'ok')}** — {r.get('message', '')} "
+                  f"**{esc(r.get('verdict', 'ok'))}** — "
+                  f"{esc(r.get('message', ''))} "
                   "(deterministic path/keyword heuristic over the diff; "
                   "a warning, not a gate, and not proof).",
                   "",
-                  f"- Files changed: {r.get('file_count', 0)} "
-                  f"(+{r.get('lines_added', 0)} / "
-                  f"-{r.get('lines_removed', 0)} lines)"
-                  + (f"; deleted: {', '.join(r['files_deleted'])}"
+                  f"- Files changed: {esc(r.get('file_count', 0))} "
+                  f"(+{esc(r.get('lines_added', 0))} / "
+                  f"-{esc(r.get('lines_removed', 0))} lines)"
+                  + (f"; deleted: {_joined(r['files_deleted'])}"
                      if r.get("files_deleted") else ""),
                   f"- Test files touched: "
-                  + (", ".join(r["test_files"]) if r.get("test_files")
+                  + (_joined(r["test_files"]) if r.get("test_files")
                      else "none")]
         for area, paths in (r.get("risky_areas") or {}).items():
-            lines.append(f"- Risky area **{area}**: {', '.join(paths)}")
+            lines.append(f"- Risky area **{esc(area)}**: "
+                         f"{_joined(paths)}")
         if not r.get("risky_areas"):
             lines.append("- Risky areas touched: none detected")
         # Reversibility (v0.5.15). Runs recorded before it existed
@@ -318,11 +402,12 @@ def render_report(store: Store, run_id: int, item: WorkItem,
         if r.get("reversibility"):
             irreversible = r.get("irreversible_areas") or []
             lines.append(
-                f"- Reversibility: **{r['reversibility']}**"
-                + (f" (irreversible areas: {', '.join(irreversible)})"
+                f"- Reversibility: **{esc(r['reversibility'])}**"
+                + (f" (irreversible areas: {_joined(irreversible)})"
                    if irreversible else ""))
             if r.get("reversibility_note"):
-                lines.append(f"- {r['reversibility_note']}")
+                lines.append("- " + esc(
+                    r['reversibility_note'], limit=REPORT_LIST_LIMIT))
         else:
             lines.append(
                 "- Reversibility: **unknown** — not recorded for "
@@ -336,20 +421,23 @@ def render_report(store: Store, run_id: int, item: WorkItem,
         if r.get("review_scrutiny_level"):
             lines.append(
                 f"- Review scrutiny: "
-                f"**{r['review_scrutiny_level']}** — "
-                f"{r.get('review_seats_required', '?')} review "
+                f"**{esc(r['review_scrutiny_level'])}** — "
+                f"{esc(r.get('review_seats_required', '?'))} review "
                 f"seat(s) required "
-                f"({r.get('review_scrutiny_timing', 'before it is kept')}); "
-                f"{r.get('review_seats_actual', 'not recorded')} "
+                f"({esc(r.get('review_scrutiny_timing', 'before it is kept'))}); "
+                f"{esc(r.get('review_seats_actual', 'not recorded'))} "
                 f"seated")
             if r.get("review_scrutiny_note"):
-                lines.append(f"- {r['review_scrutiny_note']}")
+                lines.append("- " + esc(
+                    r['review_scrutiny_note'], limit=REPORT_LIST_LIMIT))
             if r.get("review_coverage"):
                 lines.append(
                     f"- Review coverage: "
-                    f"**{r['review_coverage']}**")
+                    f"**{esc(r['review_coverage'])}**")
                 if r.get("review_coverage_note"):
-                    lines.append(f"- {r['review_coverage_note']}")
+                    lines.append("- " + esc(
+                        r['review_coverage_note'],
+                        limit=REPORT_LIST_LIMIT))
             else:
                 lines.append(
                     "- Review coverage: **unproven** — seats "
@@ -403,17 +491,25 @@ def render_report(store: Store, run_id: int, item: WorkItem,
         for state, detail_text in hold_rows:
             label = "blocking" if state["blocking"] else "not blocking"
             lines.append(
-                f"- **{state['state']}** ({label})"
-                + (f" — {detail_text}" if detail_text else "")
-                + f": {state['note']}")
+                f"- **{esc(state['state'])}** ({label})"
+                + (f" — {esc(detail_text)}" if detail_text else "")
+                + f": {esc(state['note'], limit=REPORT_LIST_LIMIT)}")
     proposed = [e["detail"].get("rule") for e in events
                 if e["stage"] == "rules" and e["kind"] == "proposed"]
     proposed = [p for p in proposed if p]
     if proposed:
         lines += ["", "## Proposed rules (for rules/)", ""]
         for p in proposed:
-            lines.append(f"- {p}")
-    lines += ["", "## Spec", "", item.spec_text, ""]
+            lines.append(f"- {esc(p)}")
+    # The spec is reproduced whole, but fenced: the fence is
+    # longer than any backtick run inside the spec, so spec
+    # text (which may be agent-drafted) renders as text and
+    # cannot forge report headings or a second verdict.
+    spec = item.spec_text or ""
+    longest_run = max((len(m) for m in re.findall(r"`+", spec)),
+                      default=0)
+    fence = "`" * max(3, longest_run + 1)
+    lines += ["", "## Spec", "", fence + "markdown", spec, fence, ""]
     return "\n".join(lines)
 
 

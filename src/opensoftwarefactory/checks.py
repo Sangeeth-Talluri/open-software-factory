@@ -69,12 +69,32 @@ class CheckResult:
     def signature(self) -> str:
         """Stable failure signature, for the circuit breaker. Includes
         a digest of the output tail so two *different* failures that
-        share an exit code do not count as the same failure."""
+        share an exit code do not count as the same failure.
+
+        Volatile timing text is normalized before digesting
+        (v0.5.18): a test runner's summary duration (``1 failed
+        in 0.13s``) changes on every run, so digesting it raw
+        made the *same* failure look different each attempt and
+        the breaker counted past its limit. Only the duration is
+        normalized — the failure text itself still distinguishes
+        different failures."""
         if self.passed:
             return ""
         import hashlib
-        digest = hashlib.sha1(self.output[-500:].encode("utf-8")).hexdigest()[:8]
+        tail = _normalize_volatile(self.output[-500:])
+        digest = hashlib.sha1(tail.encode("utf-8")).hexdigest()[:8]
         return f"{self.name}:{self.reason or self.exit_code}:{digest}"
+
+
+# Runner-summary durations: "in 0.13s", "in 65.32s (0:01:05)".
+_VOLATILE_DURATION = re.compile(
+    r"\bin \d+(?:\.\d+)?s(?: \(\d+:\d{2}:\d{2}\))?")
+
+
+def _normalize_volatile(text: str) -> str:
+    """Replace volatile timing text with a placeholder so a
+    failure signature is stable across identical re-runs."""
+    return _VOLATILE_DURATION.sub("in <duration>", text)
 
 
 def extract_checked_count(output: str, patterns=DEFAULT_COUNT_PATTERNS) -> int | None:

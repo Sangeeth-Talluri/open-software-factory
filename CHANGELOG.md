@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.5.18 — 2026-12-21
+
+Recorded text is escaped and bounded in the run report.
+561 tests.
+
+**Report escaping and field bounds (`report.py`).** The run
+report is markdown rendered from recorded fields — title,
+verdict detail, event summaries, check names and reasons,
+criteria, model ids, restraint paths and notes, hold details,
+proposed rules — and much of that text is agent-generated.
+Rendered raw, a finding could forge its own heading or verdict
+line with a newline, inject raw HTML or a link, break a table
+with a pipe, hide text in invisible Unicode, or bloat the
+report without bound. Every recorded field now passes through
+`escape_report_text` before rendering: whitespace (including
+newlines) collapses to single spaces, invisible Unicode is
+stripped (the same ranges intake strips), HTML (`<>&`) and
+markdown controls (backslash, backtick, `*`, `[]`, `|`, `~`,
+emphasis-capable `_`) are escaped, and length is bounded —
+500 characters per field, 220 for event summaries, 1000 for
+joined lists and notes — with an explicit
+`[truncated: N chars total]` marker, never a silent cut. The
+spec is reproduced whole but fenced, with a fence longer than
+any backtick run inside it, so spec text renders as text and
+cannot forge report structure. Plain text stays readable:
+snake_case and file paths are not mangled. No gate changes and
+the state DB keeps every original value untouched — this is
+rendering only. Honest limits: escaping stops structure
+forgery and injection in this report, not misleading words —
+a finding can still *say* the wrong thing in plain text, which
+is what the critic, the checks, and human review are for; a
+truncated field must be read in full from the DB; the spec is
+fenced but not length-bounded, by design, because it is the
+record of what was asked; and other surfaces keep their own
+rules (the board already HTML-escapes; terminal output is
+plain text).
+
+Also fixed: the same-failure circuit breaker's failure
+signature digested the check output tail raw, including the
+test runner's summary duration (`1 failed in 0.13s`), which
+changes every run — so the same failure could look different
+each attempt and the breaker counted past its limit (a
+pre-existing flaky failure, reproduced on the clean v0.5.17
+tree). The signature now normalizes runner-summary durations
+before digesting; the failure text itself still distinguishes
+different failures, and no limit or gate changed.
+
 ## 0.5.17 — 2026-12-20
 
 A human hold, an integrity stop, and a stale refusal are
