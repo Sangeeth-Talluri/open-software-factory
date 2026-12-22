@@ -47,6 +47,16 @@ freely; these gates may not:
   declared acceptance criterion names its proof
   (`test:`/`cmd:`/`flow:`/`manual:`), or the spec is refused.
   (`items.py`)
+- **Specs cannot redirect endpoints.** Spec front matter carrying
+  `base_url`/`endpoint`/`host`/`provider`/`model`/`api_key_env`
+  (or kin, nested or not) is refused by name at the spec gate;
+  endpoints and key sources are operator configuration
+  (`factory.yaml`, keys from the operator's environment), and an
+  operator endpoint URL must be plain http(s) with a host and no
+  embedded credentials. Why: a spec is project-local content that
+  can arrive from intake or a cloned repo — it must not choose
+  where model traffic and the operator's key go. (`items.py`,
+  `config.py`)
 - **The acceptance checks and their canary** — a check that cannot
   fail is rejected as broken. (`checks.py`)
 - **The revert test** — a change is proven only when the acceptance

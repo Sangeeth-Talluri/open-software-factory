@@ -76,6 +76,14 @@ the result harder than most teams check a pull request:
   unknown proof kind, or with an empty proof body is refused at
   the spec gate, naming the criterion index. No `criteria:` —
   exactly the behaviour specs have always had.
+- **Specs cannot redirect endpoints.** A spec is project-local
+  content, so its front matter may not set `base_url`, `endpoint`,
+  `host`, `provider`, `model`, `api_key_env`, or kin (nested counts
+  too) — the spec gate refuses it by name. Model endpoints and key
+  sources are operator settings: `factory.yaml` plus keys read from
+  the operator's environment. osf reads no `.env` file from the
+  workdir, and an endpoint URL in `factory.yaml` must be plain
+  http(s) with a host and no embedded credentials.
 - **A design stage.** When `design.required: true`, a design model
   writes `design.md` (approach, files touched, risks) into the
   workspace before any build attempt; the critic reviews the design

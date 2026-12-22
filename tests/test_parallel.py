@@ -61,16 +61,17 @@ def test_non_conflicting_items_run_concurrently(repo, tmp_path):
     factory = build_factory(repo, tmp_path, harness)
     items = [_item("para-001", ("mod_a.py",)), _item("para-002", ("mod_b.py",))]
     assert len(factory.plan_waves(items)) == 1  # same wave: no conflict
-    start = time.monotonic()
     outcomes = factory.run_items(items, max_workers=2)
-    elapsed = time.monotonic() - start
     assert len(outcomes) == 2
     iv = sorted(harness.intervals.values())
     assert len(iv) == 2
     assert _overlaps(iv[0], iv[1]), f"builds did not overlap in time: {iv}"
-    # Secondary signal: sequential would cost 2 x (0.6s sleep + a pytest
-    # subprocess run) ~= 1.9s+; overlapped builds finish well under that.
-    assert elapsed < 1.6, f"two 0.6s builds took {elapsed:.2f}s — looks sequential"
+    # The overlap itself is the proof: each build sleeps 0.6s, so a
+    # sequential run overlaps by exactly 0. (A wall-clock budget on
+    # the whole run also counted the acceptance-check subprocesses
+    # and flaked under machine load without proving more.)
+    overlap = min(iv[0][1], iv[1][1]) - max(iv[0][0], iv[1][0])
+    assert overlap > 0.3, f"builds overlapped by only {overlap:.2f}s"
 
 
 def test_conflicting_items_never_run_concurrently(repo, tmp_path):

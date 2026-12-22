@@ -78,8 +78,10 @@ same check on demand.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
 import yaml
 
@@ -135,6 +137,30 @@ def _is_nonneg_number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
 
 
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _endpoint_problem(where: str, value) -> str | None:
+    """An operator endpoint (models.*.base_url, notify.webhook_url)
+    must be a plain http(s) URL with a host and no embedded
+    credentials: userinfo (``https://expected-host@other-host/``)
+    disguises the host that actually receives the operator's API
+    key, and a non-http scheme is never a model endpoint. The
+    operator may still point a stage at any real host — this only
+    refuses URLs whose destination is hidden or not a host at all."""
+    if not isinstance(value, str) or not value.strip():
+        return f"{where} must be an http(s) URL string"
+    parsed = urlparse(value.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return (f"{where} {value!r} is not an http(s) URL with a host "
+                "— refusing an endpoint whose destination is unclear")
+    if parsed.username or parsed.password:
+        return (f"{where} must not embed credentials (userinfo hides "
+                "the real host); keys come from the environment, "
+                "never from the URL")
+    return None
+
+
 def validate_config(raw) -> list[str]:
     """Schema-check a parsed factory.yaml. Returns a list of problems
     (empty = valid). Every problem names the offending key precisely."""
@@ -174,6 +200,19 @@ def validate_config(raw) -> list[str]:
                             "(your Azure OpenAI resource endpoint)")
         if scfg.get("family") is not None and not isinstance(scfg.get("family"), str):
             problems.append(f"models.{stage}.family must be a string")
+        if scfg.get("base_url") is not None:
+            problem = _endpoint_problem(f"models.{stage}.base_url",
+                                        scfg["base_url"])
+            if problem:
+                problems.append(problem)
+        key_env = scfg.get("api_key_env")
+        if key_env is not None and not (
+                isinstance(key_env, str) and _ENV_NAME.match(key_env)):
+            problems.append(
+                f"models.{stage}.api_key_env {key_env!r} is not an "
+                "environment-variable name (keys are read from the "
+                "operator's environment by name, never carried in "
+                "project files)")
 
     allow_same = raw.get("allow_same_family", False)
     if not isinstance(allow_same, bool):
@@ -288,8 +327,11 @@ def validate_config(raw) -> list[str]:
                 and notify["command"]
                 and all(isinstance(x, str) for x in notify["command"])):
             problems.append("notify.command must be a non-empty list of strings")
-        if "webhook_url" in notify and not isinstance(notify["webhook_url"], str):
-            problems.append("notify.webhook_url must be a URL string")
+        if "webhook_url" in notify:
+            problem = _endpoint_problem("notify.webhook_url",
+                                        notify["webhook_url"])
+            if problem:
+                problems.append(problem)
         if "events" in notify:
             events = notify["events"]
             known = {"run-finished", "needs-human"}

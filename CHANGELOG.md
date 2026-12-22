@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.5.19 — 2026-12-22
+
+Project-local files must not redirect endpoints.
+581 tests.
+
+**Spec endpoint-redirect refusal (`items.py`, `config.py`).** A
+spec is project-local content — it can arrive from intake or a
+cloned repo — so its front matter may not set `base_url`,
+`api_base_url`, `endpoint`, `host`, `webhook_url`, `provider`,
+`model`/`models`, `api_key`, or `api_key_env` (spelling variants
+like `base-url`/`baseUrl` count, and the scan is recursive, so a
+nested `models:` mapping cannot smuggle one in). The spec gate
+refuses by name (`endpoint-redirect refused: ... 'models.build.base_url'`)
+instead of silently ignoring the key, so no author can believe a
+redirect took effect. Endpoints and key sources stay operator
+settings: `factory.yaml` (chosen by the operator) plus keys read
+from the operator's environment by name — osf reads no `.env`-style
+file from the workdir. The operator path is otherwise unchanged,
+except config validation now refuses an endpoint URL that hides
+its destination: `models.*.base_url` and `notify.webhook_url` must
+be plain http(s) with a host and no embedded credentials (userinfo
+such as `https://expected-host@other-host/` disguises the host
+that receives the operator's key), and `api_key_env` must be an
+environment-variable name, never a key carried in a project file.
+Normal specs and operator-configured endpoints (including local
+and proxy hosts) are unaffected. Honest limit: an operator who
+runs osf against a `factory.yaml` they have not reviewed is still
+trusting that file — it is their configuration by design; this
+release stops *specs* from overriding it and stops endpoint URLs
+from disguising their host.
+
+Also fixed: the parallel-builds test asserted a wall-clock budget
+that also counted acceptance-check subprocesses and flaked under
+machine load; it now asserts the builds' sleep intervals overlap
+by more than half the sleep, which a sequential run cannot do.
+
 ## 0.5.18 — 2026-12-21
 
 Recorded text is escaped and bounded in the run report.

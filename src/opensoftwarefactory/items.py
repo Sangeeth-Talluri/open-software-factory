@@ -46,6 +46,13 @@ awaiting human proof, never as verified). A criterion without
 text, without a proof, with an unknown proof kind, or with an
 empty proof body is refused at the spec gate. No ``criteria:``
 means exactly the behaviour specs have always had.
+
+Front matter also may not carry endpoint/routing keys
+(``base_url``, ``endpoint``, ``host``, ``provider``, ``model``,
+``api_key_env``, and kin, nested or not): a spec is project-local
+content and must not redirect model traffic or choose which key a
+run sends. Those are operator settings — ``factory.yaml`` plus the
+operator's environment — and a spec that tries is refused by name.
 """
 
 from __future__ import annotations
@@ -62,6 +69,7 @@ from .sanitize import sanitize_untrusted_text
 
 __all__ = ["SpecError", "Measure", "Criterion", "WorkItem", "parse_spec",
            "load_spec", "areas_overlap", "items_conflict",
+           "ENDPOINT_REDIRECT_KEYS", "endpoint_redirect_keys",
            "REQUIRED_SECTIONS", "PROOF_KINDS", "MECHANICAL_PROOF_KINDS",
            "HUMAN_PROOF_KINDS"]
 
@@ -193,6 +201,50 @@ def _split_front_matter(text: str) -> tuple[dict, str]:
     return meta, text[end + 4 :].lstrip("\n")
 
 
+# Front-matter keys that would redirect where model traffic (and the
+# operator's API key) goes, or choose which model/provider/key a run
+# uses. A spec is project-local content — it can arrive from intake
+# or a cloned repo — so it must never carry operator routing: model
+# endpoints, providers, and key sources are set only in the
+# operator's factory.yaml, with keys read from the operator's
+# environment. Keys are compared normalized (case, ``-``/``_`` and
+# spaces ignored), so ``base-url`` and ``baseUrl`` count too, and
+# the scan is recursive: a nested ``models:`` mapping cannot smuggle
+# one in. Refusal is loud and names the key — silently ignoring it
+# would let an author believe the redirect took effect.
+ENDPOINT_REDIRECT_KEYS = frozenset({
+    "baseurl", "apibase", "apibaseurl", "modelbaseurl",
+    "endpoint", "apiendpoint", "modelendpoint", "webhookurl",
+    "host", "apihost", "modelhost",
+    "provider", "model", "models",
+    "apikey", "apikeyenv", "keyenv",
+})
+
+
+def _normalize_key(key) -> str:
+    return re.sub(r"[-_\s]", "", str(key)).lower()
+
+
+def endpoint_redirect_keys(meta: dict) -> list[str]:
+    """Endpoint/routing keys found anywhere in spec front matter,
+    as dotted paths (``models.build.base_url``), sorted."""
+    found: list[str] = []
+
+    def walk(node, prefix: str) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                path = f"{prefix}.{key}" if prefix else str(key)
+                if _normalize_key(key) in ENDPOINT_REDIRECT_KEYS:
+                    found.append(path)
+                walk(value, path)
+        elif isinstance(node, list):
+            for i, value in enumerate(node):
+                walk(value, f"{prefix}[{i}]")
+
+    walk(meta, "")
+    return sorted(found)
+
+
 def _extract_sections(body: str) -> dict[str, str]:
     """Split markdown body on '## ' headings."""
     sections: dict[str, str] = {}
@@ -271,6 +323,15 @@ def parse_spec(text: str, source_path: str | None = None) -> WorkItem:
     """Parse and validate a spec. Raises SpecError on any problem."""
     text, sanitized = sanitize_untrusted_text(text)
     meta, body = _split_front_matter(text)
+    redirect = endpoint_redirect_keys(meta)
+    if redirect:
+        raise SpecError(
+            "endpoint-redirect refused: spec front matter may not set "
+            + ", ".join(repr(k) for k in redirect)
+            + " — model endpoints, providers, and API-key sources are "
+            "operator configuration (factory.yaml, keys from the "
+            "operator's environment), never spec content; remove the "
+            "key(s) from the spec")
     sections = _extract_sections(body)
 
     problems: list[str] = []
