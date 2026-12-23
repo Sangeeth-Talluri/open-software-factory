@@ -84,6 +84,13 @@ the result harder than most teams check a pull request:
   the operator's environment. osf reads no `.env` file from the
   workdir, and an endpoint URL in `factory.yaml` must be plain
   http(s) with a host and no embedded credentials.
+- **Payloads are bounded at decode.** Spec front matter and the
+  board's decide endpoint refuse over-nested, oversized, or cyclic
+  payloads before validation — byte size first, then nesting depth,
+  per-container entries, and total values — naming the bound that
+  was crossed, never echoing content, never silently trimming.
+  Aliased (shared) front-matter subtrees still parse; a redirect
+  key hiding inside one is still refused.
 - **A design stage.** When `design.required: true`, a design model
   writes `design.md` (approach, files touched, risks) into the
   workspace before any build attempt; the critic reviews the design

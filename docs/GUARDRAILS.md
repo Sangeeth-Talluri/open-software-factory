@@ -57,6 +57,15 @@ freely; these gates may not:
   can arrive from intake or a cloned repo — it must not choose
   where model traffic and the operator's key go. (`items.py`,
   `config.py`)
+- **Payloads are bounded at decode.** Spec front matter and the
+  board's decide body are refused — by name, before validation —
+  when they cross byte, nesting-depth, per-container, or total-value
+  bounds, and cyclic structures are refused outright. Why: both
+  surfaces decode content the operator did not write; unbounded
+  decoding turned over-nested front matter into a crash and let a
+  declared `Content-Length` dictate an unbounded read. Bounds may
+  be retuned with evidence; decoding first and bounding later may
+  not come back. (`decode.py`, `items.py`, `board.py`)
 - **The acceptance checks and their canary** — a check that cannot
   fail is rejected as broken. (`checks.py`)
 - **The revert test** — a change is proven only when the acceptance

@@ -16,10 +16,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .decode import PayloadBoundError, PayloadTooLarge, bounded_json_loads
 from .errors import StoreError
 from .report import cost_summary
 from .stops import classify_stop
 from .store import Store
+
+# Decode bounds for POST /api/decide (see decode.py): a decision is
+# {run_id, decision, note}, so the body cap and note cap are
+# generous for a human and closed to unbounded reads.
+MAX_DECIDE_BODY_BYTES = 16 * 1024
+MAX_DECIDE_NOTE_CHARS = 2000
 
 COLUMNS = [
     "Intake/Draft",
@@ -428,12 +435,36 @@ class _Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path != "/api/decide":
             return self._json(404, {"error": "not found"})
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length) if length else b""
+        # Bound at decode: the declared length is checked before a
+        # single body byte is read, and the body is decoded under
+        # byte/nesting/shape caps before any field is looked at.
+        # A decision is three small fields; 16 KiB is generous.
+        # Errors stay generic — no parser detail, no echoed content.
         try:
-            body = json.loads(raw.decode() or "{}")
-        except Exception:
-            return self._json(400, {"error": "invalid JSON"})
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._json(400, {"error": "invalid Content-Length"})
+        if length < 0:
+            return self._json(400, {"error": "invalid Content-Length"})
+        if length > MAX_DECIDE_BODY_BYTES:
+            # Refuse without reading the body; the unread bytes
+            # cannot be left to corrupt a kept-alive connection.
+            self.close_connection = True
+            return self._json(413, {"error": "payload too large"})
+        raw = self.rfile.read(length) if length else b""
+        if len(raw) < length:
+            return self._json(400, {"error": "truncated body"})
+        try:
+            body = bounded_json_loads(
+                raw or b"{}", max_bytes=MAX_DECIDE_BODY_BYTES,
+                max_depth=8, max_container_items=64, max_nodes=256,
+                label="decision payload")
+        except PayloadTooLarge:
+            return self._json(413, {"error": "payload too large"})
+        except PayloadBoundError as exc:
+            if "not valid JSON" in str(exc) or "not valid UTF-8" in str(exc):
+                return self._json(400, {"error": "invalid JSON"})
+            return self._json(400, {"error": "payload exceeds decode bounds"})
         if not isinstance(body, dict):
             return self._json(400, {"error": "JSON object required"})
         run_id = body.get("run_id")
@@ -445,6 +476,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "decision must be 'approve' or 'reject'"})
         if not isinstance(note, str):
             return self._json(400, {"error": "note must be a string"})
+        if len(note) > MAX_DECIDE_NOTE_CHARS:
+            return self._json(400, {
+                "error": f"note is too long "
+                         f"(max {MAX_DECIDE_NOTE_CHARS} characters)"})
         run = self.store.get_run(run_id)
         if run is None:
             return self._json(400, {"error": "unknown run"})

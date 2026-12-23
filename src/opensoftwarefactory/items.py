@@ -53,6 +53,12 @@ Front matter also may not carry endpoint/routing keys
 content and must not redirect model traffic or choose which key a
 run sends. Those are operator settings — ``factory.yaml`` plus the
 operator's environment — and a spec that tries is refused by name.
+
+Front matter is also bounded at decode, before any validation:
+byte size (the loader cap in ``rules.py``), then nesting depth,
+per-container entry count, and total values (``decode.py``).
+Over-nested, oversized, or cyclic front matter is refused by name
+at the spec gate — never a crash, never silently trimmed.
 """
 
 from __future__ import annotations
@@ -63,6 +69,7 @@ from pathlib import Path
 
 import yaml
 
+from .decode import PayloadBoundError, check_structure_bounds
 from .errors import SpecError
 from .rules import MAX_FRONTMATTER_BYTES, frontmatter_size
 from .sanitize import sanitize_untrusted_text
@@ -194,10 +201,25 @@ def _split_front_matter(text: str) -> tuple[dict, str]:
     raw = text[3:end]
     try:
         meta = yaml.safe_load(raw) or {}
+    except RecursionError:
+        # The YAML parser recurses on nesting; an over-nested block
+        # is a bound violation, not a crash. Name the bound, echo
+        # none of the content.
+        raise SpecError(
+            "front matter exceeds decode bounds: nesting too deep "
+            "to decode — flatten the front matter; detail belongs "
+            "in the spec body") from None
     except yaml.YAMLError as exc:  # pragma: no cover - defensive
         raise SpecError(f"front matter is not valid YAML: {exc}") from exc
     if not isinstance(meta, dict):
         raise SpecError("front matter must be a YAML mapping")
+    # Bound the decoded shape before any validation or walk touches
+    # it: depth, per-container entries, total values, no cycles.
+    # First violation refuses the spec, naming the bound and path.
+    try:
+        check_structure_bounds(meta, label="front matter")
+    except PayloadBoundError as exc:
+        raise SpecError(str(exc)) from None
     return meta, text[end + 4 :].lstrip("\n")
 
 
@@ -227,21 +249,35 @@ def _normalize_key(key) -> str:
 
 def endpoint_redirect_keys(meta: dict) -> list[str]:
     """Endpoint/routing keys found anywhere in spec front matter,
-    as dotted paths (``models.build.base_url``), sorted."""
-    found: list[str] = []
+    as dotted paths (``models.build.base_url``), sorted.
 
-    def walk(node, prefix: str) -> None:
+    The walk is iterative and expands each container once, so an
+    aliased or cyclic structure handed straight to this function
+    cannot make the scan itself recurse or fan out — a redirect
+    key inside a shared subtree is still found at its first path.
+    (Specs arriving through ``parse_spec`` are already refused
+    earlier if cyclic or over the decode bounds.)
+    """
+    found: list[str] = []
+    expanded: set[int] = set()
+    stack: list[tuple] = [(meta, "")]
+    while stack:
+        node, prefix = stack.pop()
         if isinstance(node, dict):
-            for key, value in node.items():
+            if id(node) in expanded:
+                continue
+            expanded.add(id(node))
+            for key, value in reversed(list(node.items())):
                 path = f"{prefix}.{key}" if prefix else str(key)
                 if _normalize_key(key) in ENDPOINT_REDIRECT_KEYS:
                     found.append(path)
-                walk(value, path)
+                stack.append((value, path))
         elif isinstance(node, list):
-            for i, value in enumerate(node):
-                walk(value, f"{prefix}[{i}]")
-
-    walk(meta, "")
+            if id(node) in expanded:
+                continue
+            expanded.add(id(node))
+            for i in range(len(node) - 1, -1, -1):
+                stack.append((node[i], f"{prefix}[{i}]"))
     return sorted(found)
 
 

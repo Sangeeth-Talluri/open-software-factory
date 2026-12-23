@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.5.20 — 2026-12-23
+
+Payloads are bounded at decode, before validation.
+602 tests.
+
+**Bounded decoding (`decode.py`, `items.py`, `board.py`).** Two
+surfaces decode structured input the operator did not write: spec
+front matter (project-local content — it can arrive from intake or
+a cloned repo) and the board's decide endpoint (bytes off a
+socket). Both decoded first and validated later, with no bound on
+shape: deeply nested or cyclic front matter crashed the spec gate
+with `RecursionError` instead of a clean refusal, a front-matter
+list could carry thousands of entries, and the decide endpoint
+trusted `Content-Length` and read however many bytes it named — a
+non-numeric length crashed the handler outright. Now the bound
+comes first. Front matter keeps its byte cap, then the decoded
+shape is walked iteratively (never recursively) under generous
+caps — nesting 32 deep, 256 entries per container, 4096 values in
+total — and the first violation refuses the spec naming the bound
+and the path, echoing no content and trimming nothing silently.
+Cyclic structures are refused outright (front matter is a tree,
+not a graph); aliased subtrees are expanded once, so legitimate
+anchors still parse, an alias fan-out cannot make the walk itself
+the blow-up, and a redirect key inside a shared subtree is still
+refused by name — the endpoint scan is now iterative and
+alias/cycle-safe even when called directly. The decide endpoint
+checks the declared length before reading a byte (invalid or
+negative → 400, over 16 KiB → 413 without reading the body),
+counts JSON nesting before the parser recurses into it, shape-
+checks the decoded body (depth 8, 64 entries, 256 values), and
+caps the decision note at 2000 characters; errors stay generic,
+with no parser detail and no echoed content, and a refused payload
+records no decision. Normal specs and normal decisions are
+unaffected. Honest limits: the YAML parser itself still recurses
+on extreme nesting — that failure is now caught and refused as a
+bound violation rather than crashing, but the parser does the
+work before the shape check runs, inside the existing 64 KB byte
+cap; operator configuration (`factory.yaml`) is trusted input and
+is not shape-bounded here; and bounds stop crashes and unbounded
+reads, not misleading content — a small, well-shaped payload can
+still say the wrong thing, which is what the spec gate, the
+checks, and human review are for.
+
 ## 0.5.19 — 2026-12-22
 
 Project-local files must not redirect endpoints.
