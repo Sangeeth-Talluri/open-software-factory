@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.5.21 — 2026-12-23
+
+Memory consolidation is a read-only report.
+613 tests.
+
+**Consolidation report (`memory.py`, `cli.py`).** Episodic memory
+only ever grew: duplicate records, failure signatures that had
+reached the proposal threshold without a draft, and old records
+superseded by newer ones for the same item were invisible until
+someone went looking. `osf memory consolidate` now reports all
+three, advisory only — it never edits, archives, or deletes a
+memory, and never writes a proposal. Duplicates are exact after
+normalization (case/whitespace) of item, title, spec gist,
+verdict, and failure signatures, deliberately not fuzzy:
+near-duplicates are history, not duplication. Proposal-worthy
+signatures are those seen in at least the threshold
+(`memory.proposal_threshold`, or `--threshold`) with no draft yet
+under `rules/proposals/` — a signature that already has a draft
+is a human's pending edit, not pending consolidation. Stale
+records are older than `--stale-days` (default 90) and superseded
+by a newer memory for the same item; a sole old record is the
+item's only history and is never flagged. When nothing is
+pending the report says so (`nothing_pending` in `--json`), so a
+scheduled run fast-exits. Each list is capped at 50 entries with
+an uncapped total. Honest limits: acting on a finding stays a
+human act — correcting a duplicate in place, promoting a draft
+proposal, or deciding an old record no longer matters — and the
+report cannot tell a true duplicate from two runs that genuinely
+did the same work the same way; it names the records so a human
+can.
+
 ## 0.5.20 — 2026-12-23
 
 Payloads are bounded at decode, before validation.

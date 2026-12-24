@@ -232,7 +232,12 @@ the result harder than most teams check a pull request:
   memory ids recorded on the run. When the same failure signature
   recurs across enough runs, the factory drafts a rule proposal
   under `rules/proposals/` — a human edits and promotes it; the
-  factory never applies its own proposals.
+  factory never applies its own proposals. `osf memory consolidate`
+  is the read-only housekeeping report over the records —
+  exact duplicates, signatures at the proposal threshold without a
+  draft yet, stale records superseded by a newer one for the same
+  item — advisory only, with a `nothing_pending` fast-exit when
+  there is nothing to look at.
 - **Validated config.** `factory.yaml` is schema-checked on every
   load (`osf validate` runs it standalone): unknown keys, bad types,
   missing stage models, and family collisions are reported at once,
@@ -441,7 +446,16 @@ shown, so a brief's influence is auditable after the fact. And when
 one failure signature keeps recurring (`memory.proposal_threshold`,
 default 3 runs), the factory writes a draft rule under
 `rules/proposals/` with the run ids as evidence. Promoting it into
-`rules/` is a human's edit, never the factory's.
+`rules/` is a human's edit, never the factory's. Housekeeping is
+`osf memory consolidate` (`--json`, `--threshold`, `--stale-days`):
+a read-only report of exact-duplicate records (normalized, never
+fuzzy — near-duplicates are history), failure signatures at the
+proposal threshold with no draft proposal yet, and stale records
+older than the limit that a newer memory for the same item has
+superseded (a sole old record is the item's only history and is
+never flagged). It edits, archives, and deletes nothing, and
+reports `nothing_pending` when there is nothing for a human to
+look at, so it is cheap to run on a schedule.
 
 ## Evals: proving the factory itself
 
@@ -625,7 +639,7 @@ osf models      # configured stage models + families
 osf ratchet     # check-exception count vs the (only-down) baseline
 osf track       # recent runs + scorecard (--agent, --export json)
 osf board       # local web board over the state DB
-osf memory      # list / search / show / digest the episodic memories
+osf memory      # list / search / show / digest / consolidate the memories
 osf draft       # draft a spec from a plain description
 osf fixture     # behavior fixtures: record / check / gap / ungap / baseline
 osf audit-files # context-file bloat/leakage + config-as-code audit, advisory

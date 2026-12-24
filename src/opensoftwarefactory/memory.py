@@ -18,6 +18,14 @@ read paths built on top of the rows:
   so proposals are never auto-loaded. A human edits a proposal and
   moves it into ``rules/`` to adopt it; the factory never applies
   proposals itself.
+- ``consolidate`` is the periodic housekeeping report over the
+  rows: exact-duplicate records, failure signatures that have
+  reached the proposal threshold without a draft yet, and stale
+  records superseded by a newer memory for the same item. It is
+  advisory and read-only — it never edits, archives, or deletes a
+  memory, and it fast-exits (``nothing_pending``) when there is
+  nothing for a human to look at, so it is cheap to run on a
+  schedule.
 
 Memory hygiene — four rules govern this layer:
 
@@ -44,6 +52,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -58,6 +67,7 @@ __all__ = [
     "proposal_filename",
     "maybe_write_proposal",
     "digest",
+    "consolidate",
 ]
 
 _WHAT_SECTION = "What the change does"
@@ -445,4 +455,136 @@ def digest(store) -> dict:
         "by_provenance": by_provenance,
         "corrected": corrected,
         "by_signature": by_signature,
+    }
+
+
+# ----------------------------------------------------------------------
+# Consolidation report
+# ----------------------------------------------------------------------
+
+_CONSOLIDATE_CAP = 50
+
+
+def _normalize(text) -> str:
+    return " ".join(str(text or "").lower().split())
+
+
+def consolidate(store, *, threshold=3, stale_days=90, rules_dir=None,
+                now=None) -> dict:
+    """Read-only housekeeping report over all stored memories.
+
+    Three findings, all advisory — this never edits, archives, or
+    deletes a memory, and never writes a proposal:
+
+    - ``duplicates``: groups of records from different runs that
+      are exact duplicates after normalization (case/whitespace)
+      of item, title, spec gist, verdict, and failure signatures.
+      Deliberately not fuzzy: near-duplicates are history, not
+      duplication, and stay unflagged.
+    - ``proposal_worthy``: failure signatures seen in at least
+      ``threshold`` memories that do not yet have a draft proposal
+      under ``rules_dir/proposals/`` (when ``rules_dir`` is None,
+      existence is unknown and every qualifying signature is
+      listed, with ``proposal_exists`` None). A signature that
+      already has a draft is a human's pending edit, not pending
+      consolidation.
+    - ``stale``: records older than ``stale_days`` that a newer
+      memory for the same item has superseded. A sole old record
+      is the item's only history and is never flagged stale.
+
+    ``nothing_pending`` is True when all three lists are empty —
+    the fast-exit a scheduled run checks. Each list is capped at
+    50 entries; ``*_total`` carries the uncapped count.
+    """
+    if not isinstance(threshold, int) or isinstance(threshold, bool) \
+            or threshold < 1:
+        raise ValueError("threshold must be a positive integer")
+    if not isinstance(stale_days, int) or isinstance(stale_days, bool) \
+            or stale_days < 0:
+        raise ValueError("stale_days must be a non-negative integer")
+    now = time.time() if now is None else float(now)
+    memories = store.list_memories()
+
+    groups: dict = {}
+    for memory in memories:
+        key = (
+            _normalize(memory.get("item_id")),
+            _normalize(memory.get("title")),
+            _normalize(memory.get("spec_gist")),
+            _normalize(memory.get("verdict")),
+            tuple(sorted(_normalize(s)
+                         for s in memory.get("failure_signatures") or [])),
+        )
+        groups.setdefault(key, []).append(memory)
+    duplicates = []
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        group = sorted(group, key=lambda m: m.get("id") or 0)
+        duplicates.append({
+            "item_id": group[0].get("item_id"),
+            "title": str(group[0].get("title") or "")[:120],
+            "verdict": group[0].get("verdict"),
+            "count": len(group),
+            "memory_ids": [m.get("id") for m in group],
+            "run_ids": [m.get("run_id") for m in group],
+        })
+    duplicates.sort(key=lambda d: (-d["count"], d["memory_ids"][0] or 0))
+
+    evidence: dict = {}
+    for memory in memories:
+        for signature in set(memory.get("failure_signatures") or []):
+            evidence.setdefault(signature, []).append(memory.get("id"))
+    proposal_worthy = []
+    for signature, ids in evidence.items():
+        if len(ids) < threshold:
+            continue
+        exists = None
+        if rules_dir is not None:
+            exists = (Path(rules_dir) / "proposals"
+                      / proposal_filename(signature)).exists()
+            if exists:
+                continue
+        proposal_worthy.append({
+            "signature": signature,
+            "count": len(ids),
+            "memory_ids": sorted(ids),
+            "proposal_exists": exists,
+        })
+    proposal_worthy.sort(key=lambda p: (-p["count"], p["signature"]))
+
+    newest_by_item: dict = {}
+    for memory in memories:
+        item_id = memory.get("item_id")
+        created = memory.get("created_at") or 0
+        if created > newest_by_item.get(item_id, -1):
+            newest_by_item[item_id] = created
+    cutoff = now - stale_days * 86400
+    stale = []
+    for memory in memories:
+        created = memory.get("created_at") or 0
+        if created >= cutoff:
+            continue
+        if newest_by_item.get(memory.get("item_id"), created) <= created:
+            continue  # sole/newest history for the item: never stale
+        stale.append({
+            "memory_id": memory.get("id"),
+            "run_id": memory.get("run_id"),
+            "item_id": memory.get("item_id"),
+            "title": str(memory.get("title") or "")[:120],
+            "age_days": int((now - created) // 86400),
+        })
+    stale.sort(key=lambda s: (-s["age_days"], s["memory_id"] or 0))
+
+    return {
+        "total": len(memories),
+        "threshold": threshold,
+        "stale_days": stale_days,
+        "duplicates": duplicates[:_CONSOLIDATE_CAP],
+        "duplicates_total": len(duplicates),
+        "proposal_worthy": proposal_worthy[:_CONSOLIDATE_CAP],
+        "proposal_worthy_total": len(proposal_worthy),
+        "stale": stale[:_CONSOLIDATE_CAP],
+        "stale_total": len(stale),
+        "nothing_pending": not (duplicates or proposal_worthy or stale),
     }

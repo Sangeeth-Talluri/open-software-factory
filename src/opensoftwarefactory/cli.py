@@ -22,8 +22,11 @@
     osf track [run-id]            agent tracking: recent runs, one run's
                                   timeline, --scorecard, --export json
     osf board [--port N]          local web board over the state DB
-    osf memory list|search|show|digest
-                                  episodic memories from finished runs
+    osf memory list|search|show|digest|consolidate
+                                  episodic memories from finished runs;
+                                  consolidate is a read-only housekeeping
+                                  report (duplicates, proposal-worthy
+                                  signatures, stale records)
     osf validate                  schema-check factory.yaml
     osf intake github|ci|size     raise draft work items from signals
     osf ratchet                   check-exception ratchet gate status
@@ -477,6 +480,46 @@ def cmd_memory(args) -> int:
                 print(f"  by {label}:")
                 for k, v in sorted(counts.items(), key=lambda kv: -kv[1]):
                     print(f"    {v:>3}  {k}")
+        return 0
+    if sub == "consolidate":
+        from .memory import consolidate
+        threshold = (args.threshold if args.threshold is not None
+                     else config.memory_proposal_threshold)
+        try:
+            report = consolidate(
+                store, threshold=threshold, stale_days=args.stale_days,
+                rules_dir=config.rules_dir)
+        except ValueError as exc:
+            print(f"error (usage): {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(report, indent=2, sort_keys=True))
+            return 0
+        print(f"memories: {report['total']} "
+              f"(threshold {report['threshold']}, "
+              f"stale after {report['stale_days']}d)")
+        if report["nothing_pending"]:
+            print("nothing pending — no duplicates, no proposal-worthy "
+                  "signatures, no stale records")
+            return 0
+        if report["duplicates"]:
+            print(f"  duplicate groups: {report['duplicates_total']}")
+            for d in report["duplicates"]:
+                print(f"    {d['count']}x mem {d['memory_ids']} "
+                      f"{d['item_id']} '{d['title']}' — {d['verdict']}")
+        if report["proposal_worthy"]:
+            print(f"  proposal-worthy signatures: "
+                  f"{report['proposal_worthy_total']}")
+            for entry in report["proposal_worthy"]:
+                print(f"    {entry['count']:>3}  {entry['signature']} "
+                      f"(mem {entry['memory_ids']}, no draft proposal yet)")
+        if report["stale"]:
+            print(f"  stale records: {report['stale_total']}")
+            for s in report["stale"]:
+                print(f"    mem {s['memory_id']} {s['item_id']} "
+                      f"'{s['title']}' — {s['age_days']}d old, superseded")
+        print("advisory only — consolidate edits, archives, and deletes "
+              "nothing")
         return 0
     return 1
 
@@ -1027,6 +1070,17 @@ def main(argv: list[str] | None = None) -> int:
     mp = msub.add_parser("show", help="one memory in full")
     mp.add_argument("memory_id", type=int)
     mp = msub.add_parser("digest", help="counts by verdict / harness / failure signature")
+    mp = msub.add_parser(
+        "consolidate",
+        help="read-only housekeeping report: duplicates, proposal-worthy "
+             "signatures, stale records (advisory; edits nothing)")
+    mp.add_argument("--json", action="store_true",
+                    help="machine-readable report")
+    mp.add_argument("--threshold", type=int, default=None,
+                    help="proposal threshold (default: memory.proposal_threshold)")
+    mp.add_argument("--stale-days", type=int, default=90,
+                    help="age after which a superseded record is stale "
+                         "(default: 90)")
     p.set_defaults(fn=cmd_memory)
 
     p = sub.add_parser("validate", help="schema-check factory.yaml")
