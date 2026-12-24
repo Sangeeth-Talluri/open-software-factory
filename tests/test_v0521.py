@@ -51,8 +51,8 @@ def _age(store, memory_id, days):
     store.db.commit()
 
 
-def test_version_is_0521():
-    assert __version__ == "0.5.21"
+def test_version_is_current():
+    assert __version__ == "0.5.22"
 
 
 def test_empty_store_fast_exits_nothing_pending(tmp_path):

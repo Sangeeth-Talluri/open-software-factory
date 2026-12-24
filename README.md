@@ -262,6 +262,7 @@ cd open-software-factory && pip install -e .
 osf init                              # scaffold factory.yaml, rules/, specs/
 osf doctor                            # check this machine: git, gh, harness, keys
 osf audit-files                       # audit agent context files + executable agent config
+osf audit-repo [path]                 # pre-open quarantine audit of an unfamiliar repo (exit 1 on high findings)
 # edit factory.yaml: pick models per stage + a harness
 osf validate                          # schema-check the config
 osf add specs/fix-slugify.md          # validate + register a work item
@@ -616,6 +617,25 @@ before opening an unfamiliar repo in an agent, and judge how new a
 file is by push times, not commit dates (commit dates can be
 backdated).
 
+**Pre-open quarantine audit** — `osf audit-repo [path] [--json]`
+reviews an unfamiliar repo *before* an agent or editor opens it,
+because opening is already an execution decision. It flags editor
+tasks that run on folder open, agent hooks (high when a hook pipes
+downloaded content into a shell), tool-server configs launched
+through a package runner without a pinned version or carrying
+embedded credentials, broad permission allowlists, skill files
+(`SKILL.md`) that instruct install-time script execution, and
+committed secret shapes — env files with values, private key
+material, literal credential assignments in config — reported by
+file and key name only, never by value. Strictly read-only: no
+network, nothing executed, bounded file count/depth/read size,
+vendor and VCS directories skipped, symlinks out of the root not
+followed. Findings are grouped high/medium/low with a verdict
+line; any high finding exits 1 (quarantine until reviewed). The
+checks are pattern-based and coverage is not exhaustive — a clean
+report means none of the audited shapes were found, not that the
+repo is safe.
+
 **First-run help** — `osf doctor` reports git/gh/harness presence,
 per-stage key configuration, and DB writability before you learn
 by failing; `osf draft "<description>"` has the build model draft
@@ -643,6 +663,7 @@ osf memory      # list / search / show / digest / consolidate the memories
 osf draft       # draft a spec from a plain description
 osf fixture     # behavior fixtures: record / check / gap / ungap / baseline
 osf audit-files # context-file bloat/leakage + config-as-code audit, advisory
+osf audit-repo  # pre-open quarantine audit; read-only, exit 1 on any high finding
 ```
 
 Exit codes: **0** ok/kept · **1** non-kept verdict, failed gate, or

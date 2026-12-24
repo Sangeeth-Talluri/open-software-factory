@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.5.22 — 2026-12-24
+
+A repo is audited before an agent opens it, not after.
+645 tests.
+
+**Pre-open quarantine audit (`repoaudit.py`, `cli.py`).** Opening
+an unfamiliar repo in an editor or agent is already an execution
+decision: editor tasks can run when a folder opens, agent
+settings carry hooks and permission allowlists, tool-server
+configs fetch and run packages, skill files can instruct
+install-time script execution, and committed config can hold live
+credentials. `osf audit-repo [path] [--json]` reviews that
+surface from outside, before the open. Findings are grouped
+high/medium/low with a verdict line, and any high finding exits
+1: folder-open editor tasks; agent hooks that pipe downloaded
+content into a shell (other hooks are medium); tool servers
+launched through a package runner without a pinned version
+(medium), or with credentials embedded in a remote endpoint or
+header (high); broad permission allowlists and approval-bypassing
+permission modes; skill files instructing install-time or
+bundled-script execution; and committed secret shapes — env
+files with values, private key material, literal credential
+assignments in config — reported by file and key name only, never
+by value, in the human report or the JSON. The posture is strict:
+read-only, no network, nothing in the tree executed or imported,
+config parsed defensively (comments and trailing commas
+tolerated, unparseable config is a low finding rather than a
+crash), bounded file count, depth, and per-file read size with
+oversized candidates reported as skipped, vendor and VCS
+directories not descended, and symlinks pointing outside the
+root not followed. A clean repo reports no findings and exits 0.
+Honest limits: the checks are pattern-based and coverage is not
+exhaustive — presence in the tree is treated as
+committed-looking without consulting version-control state, so a
+local-only ignored env file is still flagged, and a secret or
+auto-run shape the patterns do not know is still missed; a clean
+report means none of the audited shapes were found, not that the
+repo is safe to open.
+
 ## 0.5.21 — 2026-12-23
 
 Memory consolidation is a read-only report.

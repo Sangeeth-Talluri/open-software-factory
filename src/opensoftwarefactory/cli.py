@@ -11,6 +11,13 @@
                                   AGENTS.md, ...) for bloat and leakage,
                                   and executable agent config (settings,
                                   tasks, rules) as code; advisory, exits 0
+    osf audit-repo [path]         pre-open quarantine audit of a repo:
+                                  auto-run editor tasks, agent hooks,
+                                  unpinned tool servers, broad
+                                  permissions, skill install-time run
+                                  instructions, committed secret shapes
+                                  (names only); read-only, exits 1 on
+                                  any high finding
     osf draft "<description>"     the build model drafts a spec for editing
     osf fixture record|check|gap|ungap|baseline
                                   behavior fixtures: record / replay /
@@ -927,6 +934,28 @@ def cmd_audit_files(args) -> int:
     return 0
 
 
+def cmd_audit_repo(args) -> int:
+    """`osf audit-repo [path] [--json]`: the pre-open quarantine
+    audit. Scans a repo before an agent or editor opens it —
+    auto-run editor tasks, agent hooks, unpinned tool servers,
+    broad permission allowlists, skill install-time run
+    instructions, and committed secret shapes (file and key name
+    only, never values). Read-only, no network, nothing executed.
+    Exits 1 when any high finding is present, else 0."""
+    from .repoaudit import audit_repo, render_report
+
+    try:
+        report = audit_repo(args.path)
+    except NotADirectoryError:
+        print(f"error: no such directory: {args.path}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(render_report(report))
+    return 1 if report["counts"]["high"] else 0
+
+
 def cmd_draft(args) -> int:
     """`osf draft` (v0.4): the build-stage model drafts a spec from
     a plain description — the article's 'specs start out spoken'.
@@ -1117,6 +1146,19 @@ def main(argv: list[str] | None = None) -> int:
                    help="directory to scan, or one context/config file "
                         "(default: current directory)")
     p.set_defaults(fn=cmd_audit_files)
+
+    p = sub.add_parser("audit-repo",
+                       help="pre-open quarantine audit of a repo "
+                            "(auto-run tasks, hooks, unpinned tool "
+                            "servers, broad permissions, skill "
+                            "install-time runs, committed secrets); "
+                            "read-only, exits 1 on any high finding")
+    p.add_argument("path", nargs="?", default=".",
+                   help="repository directory to audit "
+                        "(default: current directory)")
+    p.add_argument("--json", action="store_true",
+                   help="machine-readable report")
+    p.set_defaults(fn=cmd_audit_repo)
 
     p = sub.add_parser("eval", help="evaluate the factory itself against a golden suite")
     esub = p.add_subparsers(dest="eval_cmd", required=True)
