@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.5.23 — 2026-12-25
+
+Checks are designed from the contract, not the patch.
+660 tests.
+
+**Blind check design (`blindchecks.py`, `cli.py`).** A
+verification check designed after reading the candidate change
+tends to test the change's own assumptions — the cases its
+author already thought of, phrased the way the implementation
+phrases them. `osf blind-checks <spec.md> [--json]` designs the
+check plan from the spec contract alone: the acceptance
+command, each criterion and the proof it names, the canary,
+and the must-not-get-worse measure, each check mapped to the
+criterion it covers. There is no input through which an
+implementation can leak into the design — `--diff`/`--patch`
+flags are refused without the named file being read (a
+nonexistent path is refused identically), a diff passed as the
+spec is refused by suffix or by content, and the design
+function itself refuses diff/patch arguments without echoing
+them. The plan records its provenance, "designed from spec
+only, diff not seen", with a SHA-256 digest of the canonical
+contract, so a later reader can tell which spec version the
+checks were designed against. Coverage gaps are flagged, not
+smoothed over: `flow:`/`manual:` criteria have no mechanical
+check and await human proof, bullet claims in "How we will
+know it works" that no declared criterion maps to are
+uncovered (the generic acceptance command is not mapped to any
+specific claim, so it covers none of them by name), and a spec
+declaring no criteria and no bullet claims says so instead of
+looking complete. Secret-shaped values in spec text or
+commands are redacted from the human plan and the JSON alike.
+Read-only and advisory: nothing is run, nothing edited, no
+verify gate weakened — exit 1 means coverage has gaps, 0 means
+every claim maps to a mechanical check. Honest limits: the
+plan designs checks, it does not execute them or prove they
+are strong — a mapped check can still be a weak test, which is
+what the canary, revert test, and critic are for; prose-claim
+matching is deterministic token overlap, so a heavily
+paraphrased claim is flagged for a human to map (a false flag)
+rather than silently counted as covered; and blindness is
+enforced at this command's boundary — it cannot stop a person
+from reading a diff first and then writing criteria to match.
+
 ## 0.5.22 — 2026-12-24
 
 A repo is audited before an agent opens it, not after.

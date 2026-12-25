@@ -18,6 +18,12 @@
                                   instructions, committed secret shapes
                                   (names only); read-only, exits 1 on
                                   any high finding
+    osf blind-checks <spec.md>    design verification checks from the
+                                  spec contract only — diff/patch
+                                  inputs refused unread, provenance
+                                  + spec digest recorded, uncovered
+                                  criteria flagged; read-only,
+                                  exits 1 when coverage has gaps
     osf draft "<description>"     the build model drafts a spec for editing
     osf fixture record|check|gap|ungap|baseline
                                   behavior fixtures: record / replay /
@@ -956,6 +962,50 @@ def cmd_audit_repo(args) -> int:
     return 1 if report["counts"]["high"] else 0
 
 
+def cmd_blind_checks(args) -> int:
+    """`osf blind-checks <spec.md> [--json]`: design the check
+    plan from the spec contract alone. A --diff/--patch flag is
+    refused without the named file ever being read, and a spec
+    path that is itself a diff/patch is refused the same way —
+    the design must not see the candidate change. Read-only:
+    nothing is run or edited; exits 1 when criteria are
+    uncovered, 0 when every claim maps to a mechanical check."""
+    from .blindchecks import design_blind_check_plan, render_plan
+    from .errors import SpecError
+    from .items import parse_spec
+
+    for flag, value in (("--diff", args.diff), ("--patch", args.patch)):
+        if value is not None:
+            raise SpecError(
+                f"blind check design refused: {flag} was offered — "
+                "checks are designed from the spec only, so the "
+                "candidate change cannot shape its own "
+                "verification; the file was not read")
+    path = Path(args.spec)
+    if path.suffix.lower() in (".diff", ".patch"):
+        raise SpecError(
+            "blind check design refused: the spec path is a "
+            f"{path.suffix.lower()} file — design checks from the "
+            "spec contract, not from the candidate change; the "
+            "file was not read")
+    text = path.read_text(encoding="utf-8")
+    head = [line for line in text.splitlines() if line.strip()][:2]
+    if head and (head[0].startswith("diff --git ")
+                 or (head[0].startswith("--- ")
+                     and len(head) > 1 and head[1].startswith("+++ "))):
+        raise SpecError(
+            "blind check design refused: the spec file contains a "
+            "diff — design checks from the spec contract, not "
+            "from the candidate change")
+    item = parse_spec(text, source_path=str(path))
+    plan = design_blind_check_plan(item)
+    if args.json:
+        print(json.dumps(plan, indent=2, sort_keys=True))
+    else:
+        print(render_plan(plan))
+    return 0 if plan["verdict"] == "complete" else 1
+
+
 def cmd_draft(args) -> int:
     """`osf draft` (v0.4): the build-stage model drafts a spec from
     a plain description — the article's 'specs start out spoken'.
@@ -1183,6 +1233,21 @@ def main(argv: list[str] | None = None) -> int:
     ep.add_argument("--out", required=True,
                     help="output directory for traces.jsonl + dataset.jsonl")
     p.set_defaults(fn=cmd_eval)
+
+    p = sub.add_parser("blind-checks",
+                       help="design verification checks from the "
+                            "spec contract only (diff/patch inputs "
+                            "refused unread; provenance + spec "
+                            "digest recorded; uncovered criteria "
+                            "flagged); read-only, exits 1 on gaps")
+    p.add_argument("spec", help="work item spec (.md) to design checks for")
+    p.add_argument("--json", action="store_true",
+                   help="machine-readable plan")
+    p.add_argument("--diff", metavar="PATH", default=None,
+                   help="refused unread: blind design never sees a diff")
+    p.add_argument("--patch", metavar="PATH", default=None,
+                   help="refused unread: blind design never sees a patch")
+    p.set_defaults(fn=cmd_blind_checks)
 
     p = sub.add_parser("draft", help="draft a spec from a plain description (build model)")
     p.add_argument("description")
