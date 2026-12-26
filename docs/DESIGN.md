@@ -373,6 +373,12 @@ retries.
   providers/harnesses, and family collisions. It cannot catch a
   wrong-but-well-formed choice (a weak critic model, a meaningless
   acceptance command) — that remains the operator's judgment.
+  `osf validate --specs [dir]` applies the same structural idea to
+  the whole spec bundle, statically: every spec parses through the
+  spec gate, ids are unique, `depends_on` resolves in the bundle
+  or the state DB (read read-only), proof naming is valid,
+  oversized front matter and dependency cycles are named —
+  nothing executed, no model called.
 
 ## Not built yet
 

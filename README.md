@@ -238,11 +238,18 @@ the result harder than most teams check a pull request:
   draft yet, stale records superseded by a newer one for the same
   item — advisory only, with a `nothing_pending` fast-exit when
   there is nothing to look at.
-- **Validated config.** `factory.yaml` is schema-checked on every
-  load (`osf validate` runs it standalone): unknown keys, bad types,
-  missing stage models, and family collisions are reported at once,
-  with exit code 2 before any work starts. All deliberate errors form
-  one taxonomy (`errors.py`) with stable kinds and exit codes.
+- **Validated config and spec bundle.** `factory.yaml` is
+  schema-checked on every load (`osf validate` runs it standalone):
+  unknown keys, bad types, missing stage models, and family
+  collisions are reported at once, with exit code 2 before any work
+  starts. `osf validate --specs [dir]` extends the same static
+  check to the whole spec bundle — every spec parses through the
+  spec gate, duplicate ids are refused, `depends_on` must resolve
+  inside the bundle or against the state DB, criteria proof naming
+  is checked, oversized front matter is flagged, and dependency
+  cycles are named — with nothing executed and no model called.
+  All deliberate errors form one taxonomy (`errors.py`) with stable
+  kinds and exit codes.
 
 These practices are adapted from Microsoft's account of building
 Copilot Cowork with an internal factory harness —
@@ -266,6 +273,7 @@ osf audit-repo [path]                 # pre-open quarantine audit of an unfamili
 osf blind-checks specs/fix-slugify.md # design checks from the spec only; diff refused, uncovered criteria flagged
 # edit factory.yaml: pick models per stage + a harness
 osf validate                          # schema-check the config
+osf validate --specs                  # + statically validate the whole spec bundle (nothing run)
 osf add specs/fix-slugify.md          # validate + register a work item
 osf run                               # run the pipeline
 osf run --dry-run                     # walk it with scripted stand-ins, no side effects
@@ -663,6 +671,27 @@ matching is token overlap, so a heavily paraphrased claim is
 flagged for a human to map rather than silently counted as
 covered.
 
+**Static spec-bundle validation** — `osf validate --specs [dir]
+[--json]` checks the whole `specs/` directory as a bundle before
+anything runs (default dir: `specs/` beside `factory.yaml`). Every
+spec file parses through the same spec gate `osf add` uses —
+required sections, front-matter bounds, criteria proof naming
+(`test:`/`cmd:`/`flow:`/`manual:`) — oversized front matter is
+flagged by size against the loader cap, duplicate item ids are
+refused with every declaring file named, each `depends_on` must
+resolve inside the bundle or against items already registered in
+the state DB (read read-only — validation never creates or
+migrates the database), and a dependency cycle is named as a
+cycle instead of surfacing mid-run. Problems are reported per
+file, all at once; exit 2 on any problem, 0 when clean. Static
+means static: acceptance commands and criterion proofs are read
+as text, never run, and no model is called — so it is safe as a
+CI gate on a specs directory. The `EXAMPLE.md` template `osf
+init` scaffolds is skipped and named as skipped; unfinished
+intake drafts are not skipped, they are reported until completed.
+A clean bundle proves shape and cross-references only — not that
+any spec is a good idea or its acceptance command passes.
+
 **First-run help** — `osf doctor` reports git/gh/harness presence,
 per-stage key configuration, and DB writability before you learn
 by failing; `osf draft "<description>"` has the build model draft
@@ -679,7 +708,7 @@ intake rules, the ratchet, the human-only list, and paths. See
 [examples/factory.yaml](examples/factory.yaml) for a commented copy.
 
 ```bash
-osf validate    # schema-check factory.yaml (also runs on every load)
+osf validate    # schema-check factory.yaml (also runs on every load); --specs [dir] adds static spec-bundle validation
 osf doctor      # environment check: git, gh, harness, keys, state DB
 osf harnesses   # which harnesses are available on this machine
 osf models      # configured stage models + families

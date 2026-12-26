@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.5.24 — 2026-12-26
+
+The whole spec bundle is checked before anything runs.
+674 tests.
+
+**Static spec-bundle validation (`specbundle.py`, `cli.py`,
+`store.py`).** `osf validate` schema-checked `factory.yaml` and
+stopped there; a duplicate item id, an unresolved `depends_on`, a
+bad criterion proof name, or a dependency cycle surfaced one spec
+at a time at `osf add` — or mid-run, when the scheduler tripped
+over it. `osf validate --specs [dir] [--json]` now also validates
+the whole bundle statically (default dir: `specs/` beside
+`factory.yaml`): every spec file parses through the same spec
+gate `osf add` uses — required sections, front-matter decode
+bounds, endpoint-redirect refusal, and acceptance-criteria proof
+naming (`test:`/`cmd:`/`flow:`/`manual:`) — oversized front
+matter is flagged by size against the 64 KB loader cap before
+parsing, duplicate ids are refused with every declaring file
+named, each `depends_on` must resolve inside the bundle or
+against items already registered in the state DB (unresolved ids
+named per file), and a dependency cycle is named as a cycle.
+Problems are reported per file, all at once; exit 2 on any config
+or bundle problem, 0 when clean, and `--json` carries the same
+report machine-readably (config-only `validate --json` too).
+Static means static: acceptance commands, criterion proofs,
+canaries, and measures are read as text, never run; no model is
+called; and the state DB is consulted through a read-only
+connection that never creates, migrates, or writes the database —
+validation leaves the tree exactly as found, so it is safe as a
+CI gate on a specs directory. The `EXAMPLE.md` template `osf
+init` scaffolds is skipped and named as skipped in the report;
+unfinished intake drafts are not skipped — they are reported
+until a human completes them. Honest limits: a clean bundle
+proves shape and cross-references only, not that any spec is a
+good idea or that its acceptance command passes — the spec gate,
+honest checks, revert test, and critic still decide that at run
+time; the check is flat (subdirectories of `specs/` are not
+descended, matching how the factory writes specs); and a
+dependency registered in the state DB resolves by id alone —
+whether it is kept is still judged at run time, as before.
+
 ## 0.5.23 — 2026-12-25
 
 Checks are designed from the contract, not the patch.

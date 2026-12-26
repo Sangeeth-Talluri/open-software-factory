@@ -40,7 +40,11 @@
                                   consolidate is a read-only housekeeping
                                   report (duplicates, proposal-worthy
                                   signatures, stale records)
-    osf validate                  schema-check factory.yaml
+    osf validate [--specs [dir]]  schema-check factory.yaml; with
+                                  --specs, also statically validate
+                                  the whole spec bundle (parse, ids,
+                                  depends_on, proof naming — nothing
+                                  run, no model called)
     osf intake github|ci|size     raise draft work items from signals
     osf ratchet                   check-exception ratchet gate status
     osf harnesses                 list harnesses and their availability
@@ -538,13 +542,85 @@ def cmd_memory(args) -> int:
 
 
 def cmd_validate(args) -> int:
-    problems = validate_config_file(args.config)
-    if problems:
-        for p in problems:
-            print(f"error (config): {p}", file=sys.stderr)
-        return 2
-    print(f"{args.config}: valid")
-    return 0
+    """`osf validate [--specs [dir]] [--json]`: schema-check
+    factory.yaml; with --specs, also statically validate the
+    whole spec bundle in dir (default: the specs/ directory beside
+    factory.yaml) — every spec parses through the spec gate,
+    duplicate ids refused, depends_on resolves inside the bundle
+    or against items registered in the state DB, criteria proof
+    naming valid, oversized front matter flagged. Static: no
+    acceptance command or proof is run, no model is called, and
+    the state DB is read read-only (never created or migrated).
+    Exit 2 on any config or bundle problem, 0 when clean."""
+    config_problems = validate_config_file(args.config)
+    if args.specs is None:
+        if args.json:
+            print(json.dumps({
+                "config": str(args.config),
+                "valid": not config_problems,
+                "problems": config_problems,
+            }, indent=2, sort_keys=True))
+            return 2 if config_problems else 0
+        if config_problems:
+            for p in config_problems:
+                print(f"error (config): {p}", file=sys.stderr)
+            return 2
+        print(f"{args.config}: valid")
+        return 0
+
+    from .errors import StoreError
+    from .specbundle import render_bundle_report, validate_spec_bundle
+    from .store import read_item_ids_readonly
+
+    config = None
+    if not config_problems:
+        config = load_config(args.config)
+    specs_dir = (Path(args.specs) if args.specs
+                 else _specs_dir(config) if config is not None
+                 else Path(args.config).parent / "specs")
+    known_ids: set[str] = set()
+    store_note = None
+    store_problem = None
+    if config is None:
+        store_note = ("state DB not consulted — factory.yaml is "
+                      "invalid, so depends_on must resolve inside "
+                      "the bundle")
+    elif not config.state_db.is_file():
+        store_note = ("no state DB yet — depends_on must resolve "
+                      "inside the bundle")
+    else:
+        try:
+            known_ids = read_item_ids_readonly(config.state_db)
+            store_note = (f"depends_on may also resolve against "
+                          f"{len(known_ids)} item(s) registered in "
+                          f"{config.state_db} (read read-only)")
+        except StoreError as exc:
+            store_problem = str(exc)
+    bundle = validate_spec_bundle(specs_dir, known_ids=known_ids)
+    problems = (len(config_problems) + bundle["counts"]["problems"]
+                + (1 if store_problem else 0))
+    if args.json:
+        print(json.dumps({
+            "config": str(args.config),
+            "config_problems": config_problems,
+            "store": {"note": store_note, "problem": store_problem,
+                      "registered_items": len(known_ids)},
+            "bundle": bundle,
+            "verdict": "problems" if problems else "clean",
+        }, indent=2, sort_keys=True))
+    else:
+        if config_problems:
+            print(f"{args.config}: invalid")
+            for p in config_problems:
+                print(f"  problem: {p}")
+        else:
+            print(f"{args.config}: valid")
+        if store_problem:
+            print(f"  problem: {store_problem}")
+        elif store_note:
+            print(store_note)
+        print(render_bundle_report(bundle))
+    return 2 if problems else 0
 
 
 def _specs_dir(config) -> Path:
@@ -1162,7 +1238,21 @@ def main(argv: list[str] | None = None) -> int:
                          "(default: 90)")
     p.set_defaults(fn=cmd_memory)
 
-    p = sub.add_parser("validate", help="schema-check factory.yaml")
+    p = sub.add_parser(
+        "validate",
+        help="schema-check factory.yaml; --specs also statically "
+             "validates the whole spec bundle (nothing run)")
+    p.add_argument("--specs", nargs="?", const="", default=None,
+                   metavar="DIR",
+                   help="also statically validate the spec bundle "
+                        "in DIR (default: specs/ beside "
+                        "factory.yaml): every spec parses, ids "
+                        "unique, depends_on resolves in the bundle "
+                        "or the state DB, proof naming valid, "
+                        "oversized front matter flagged; exit 2 "
+                        "on problems")
+    p.add_argument("--json", action="store_true",
+                   help="machine-readable report")
     p.set_defaults(fn=cmd_validate)
 
     p = sub.add_parser("intake", help="raise draft work items from deterministic signals")

@@ -833,3 +833,32 @@ class Store:
             d["tokens_by_stage"] = json.loads(d.get("tokens_by_stage") or "{}")
             out.append(d)
         return out
+
+
+def read_item_ids_readonly(path: str | Path) -> set[str]:
+    """Item ids registered in an existing state DB, read without
+    writing anything: no directory or database created, no schema
+    stamped, no WAL side files. Static checks (``osf validate
+    --specs``) use this to resolve ``depends_on`` against items
+    already registered, and must leave the tree exactly as found —
+    opening a Store would create/migrate the database, which a
+    read-only validation must never do. A missing file reads as
+    no registered items; an existing file that is not a readable
+    factory database raises StoreError rather than pretending the
+    registry is empty."""
+    p = Path(path)
+    if not p.is_file():
+        return set()
+    from urllib.request import pathname2url
+    try:
+        db = sqlite3.connect(
+            "file:" + pathname2url(str(p.resolve())) + "?mode=ro",
+            uri=True)
+        try:
+            rows = db.execute("SELECT id FROM items").fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error as exc:
+        raise StoreError(
+            f"could not read registered items from {p}: {exc}") from exc
+    return {str(row[0]) for row in rows}
