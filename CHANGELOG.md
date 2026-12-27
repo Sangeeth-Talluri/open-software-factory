@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.25 — 2026-12-27
+
+Carriers are reviewed together, not only one at a time.
+682 tests.
+
+**Joint-carrier review in the pre-open audit (`repoaudit.py`).**
+`osf audit-repo` checked each agent carrier on its own: a skill
+file for install-time run instructions, a tool-server config for
+unpinned launches and embedded credentials. But components that
+look safe alone can combine unsafely — a memory/instruction file
+can steer an agent to a skill, and the skill to a tool server —
+and no single-file check sees the chain. When two or more
+carrier kinds (skill files, memory/instruction files such as
+`CLAUDE.md`/`AGENTS.md`/`MEMORY.md`, tool-server configs) are
+present together, the audit now emits one medium
+`joint-carrier-review` finding listing the co-present carriers
+by path and count only (listing capped, contents and secret
+values never shown) and asking for the combination to be
+reviewed before opening. One carrier kind alone earns no such
+finding, carriers in skipped vendor/VCS directories are not
+counted, and medium severity leaves the exit behaviour
+unchanged: quarantine and exit 1 stay reserved for high
+findings. Honest limits: presence is judged by path shape at
+bounded depth, instruction-file contents are not read, and
+co-presence is a reason to review, not proof of harm.
+
 ## 0.5.24 — 2026-12-26
 
 The whole spec bundle is checked before anything runs.

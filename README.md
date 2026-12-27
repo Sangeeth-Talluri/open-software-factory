@@ -633,8 +633,12 @@ tasks that run on folder open, agent hooks (high when a hook pipes
 downloaded content into a shell), tool-server configs launched
 through a package runner without a pinned version or carrying
 embedded credentials, broad permission allowlists, skill files
-(`SKILL.md`) that instruct install-time script execution, and
-committed secret shapes — env files with values, private key
+(`SKILL.md`) that instruct install-time script execution,
+committed secret shapes, and — when two or more carrier kinds
+(skill files, memory/instruction files, tool-server configs) are
+present together — one medium joint-review finding listing the
+combination by path and count only, since components that look
+safe alone can chain unsafely — env files with values, private key
 material, literal credential assignments in config — reported by
 file and key name only, never by value. Strictly read-only: no
 network, nothing executed, bounded file count/depth/read size,

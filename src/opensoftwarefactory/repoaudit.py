@@ -5,8 +5,12 @@ run commands when a folder opens, agent settings can carry hooks
 and broad permission allowlists, tool-server configs can fetch and
 run unpinned packages, skill files can instruct an agent to execute
 bundled scripts at install time, and committed config can carry
-live credentials. Opening such a repo in an editor or agent is
-already an execution decision, so the review has to happen before
+live credentials. Carriers that look safe one at a time can also
+combine: an instruction file can point an agent at a skill, and
+the skill at a tool server, so two or more carrier kinds present
+together earn one joint-review finding naming the combination.
+Opening such a repo in an editor or agent is already an
+execution decision, so the review has to happen before
 the open, from outside.
 
 ``audit_repo`` is that review, with a strict posture:
@@ -683,6 +687,68 @@ def _check_key_file(text: str, name: str, rel: str,
 # -- tree walk ------------------------------------------------------------
 
 
+#: Memory/instruction files an agent loads as standing direction.
+#: Presence is what matters for the joint-carrier check; their
+#: contents are not read by this audit.
+_INSTRUCTION_NAMES = frozenset({
+    "claude.md", "agents.md", "gemini.md", "memory.md",
+    ".cursorrules", "muse-instructions.md",
+})
+
+#: Carrier kinds whose combination is reviewed jointly: each can
+#: direct an agent's behaviour, so together they can chain in
+#: ways none of them shows alone.
+_CARRIER_LABELS = {
+    "skill": "skill file(s)",
+    "instruction": "memory/instruction file(s)",
+    "mcp": "tool-server config(s)",
+}
+
+
+def _carrier_kind(rel_parts: tuple[str, ...],
+                  kinds: set[str]) -> str | None:
+    """Which joint-review carrier kind a file is, if any. Skill
+    and tool-server shapes reuse the audit's own classification;
+    instruction files count at the same bounded depth as skills,
+    past which an agent would not load them on open either."""
+    if "skill" in kinds:
+        return "skill"
+    if "mcp" in kinds:
+        return "mcp"
+    if rel_parts[-1].lower() in _INSTRUCTION_NAMES \
+            and len(rel_parts) <= MAX_SKILL_DEPTH:
+        return "instruction"
+    return None
+
+
+def _check_joint_carriers(carriers: dict[str, list[str]],
+                          findings: list[dict]) -> None:
+    """One medium finding when two or more carrier kinds are
+    co-present. Components that pass their individual checks can
+    still combine unsafely — instructions steering an agent to a
+    skill, a skill steering it to a tool server — so the
+    combination itself is what a human reviews. Carriers are
+    listed by path and count only; contents and any secret
+    values are never shown. Medium, not high: co-presence is a
+    reason to review, not proof of harm, so the exit behaviour
+    for high findings is unchanged."""
+    present = [kind for kind in _CARRIER_LABELS if carriers.get(kind)]
+    if len(present) < 2:
+        return
+    parts = []
+    for kind in present:
+        paths = sorted(carriers[kind])
+        shown = ", ".join(paths[:3])
+        more = f" (+{len(paths) - 3} more)" if len(paths) > 3 else ""
+        parts.append(
+            f"{len(paths)} {_CARRIER_LABELS[kind]}: {shown}{more}")
+    _add(findings, "medium", ".", "joint-carrier-review",
+         "agent carriers of more than one kind are present "
+         "together (" + "; ".join(parts) + "); each can look safe "
+         "alone yet combine unsafely, so review the combination "
+         "before opening (paths only, contents not shown)")
+
+
 def _classify(rel_parts: tuple[str, ...]) -> set[str]:
     """Which checks apply to one file, by its path shape. A file
     can carry several kinds (a tool-server config is also a config
@@ -778,6 +844,7 @@ def audit_repo(root: str | Path) -> dict:
     root_resolved = root_path.resolve()
 
     findings: list[dict] = []
+    carriers: dict[str, list[str]] = {}
     files_examined = 0
     files_read = 0
     skipped_oversized = 0
@@ -829,6 +896,9 @@ def audit_repo(root: str | Path) -> dict:
                 stack.clear()
                 break
             kinds = _classify(entry_rel)
+            carrier = _carrier_kind(entry_rel, kinds)
+            if carrier is not None:
+                carriers.setdefault(carrier, []).append(rel)
             if not kinds:
                 continue
             if is_symlink:
@@ -869,6 +939,8 @@ def audit_repo(root: str | Path) -> dict:
             _run_checks(kinds, text, entry.name, rel, findings)
         # Push reversed so directories are visited in sorted order.
         stack.extend(reversed(subdirs))
+
+    _check_joint_carriers(carriers, findings)
 
     # Dedupe identical findings, sort by severity then path, cap.
     unique: list[dict] = []
