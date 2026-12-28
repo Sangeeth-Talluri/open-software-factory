@@ -246,8 +246,11 @@ the result harder than most teams check a pull request:
   check to the whole spec bundle — every spec parses through the
   spec gate, duplicate ids are refused, `depends_on` must resolve
   inside the bundle or against the state DB, criteria proof naming
-  is checked, oversized front matter is flagged, and dependency
-  cycles are named — with nothing executed and no model called.
+  is checked, a criterion claiming a regression/bugfix test must
+  name its failing-first (red-on-base) evidence — a green test
+  that also passes on the unfixed code proves nothing — oversized
+  front matter is flagged, and dependency cycles are named — with
+  nothing executed and no model called.
   All deliberate errors form one taxonomy (`errors.py`) with stable
   kinds and exit codes.
 
@@ -680,7 +683,9 @@ covered.
 anything runs (default dir: `specs/` beside `factory.yaml`). Every
 spec file parses through the same spec gate `osf add` uses —
 required sections, front-matter bounds, criteria proof naming
-(`test:`/`cmd:`/`flow:`/`manual:`) — oversized front matter is
+(`test:`/`cmd:`/`flow:`/`manual:`), and a regression/bugfix
+criterion naming no failing-first (red-on-base) evidence —
+oversized front matter is
 flagged by size against the loader cap, duplicate item ids are
 refused with every declaring file named, each `depends_on` must
 resolve inside the bundle or against items already registered in

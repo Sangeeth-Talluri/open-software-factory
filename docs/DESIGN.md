@@ -376,9 +376,10 @@ retries.
   `osf validate --specs [dir]` applies the same structural idea to
   the whole spec bundle, statically: every spec parses through the
   spec gate, ids are unique, `depends_on` resolves in the bundle
-  or the state DB (read read-only), proof naming is valid,
-  oversized front matter and dependency cycles are named —
-  nothing executed, no model called.
+  or the state DB (read read-only), proof naming is valid, a
+  regression/bugfix criterion must name failing-first
+  (red-on-base) evidence, oversized front matter and dependency
+  cycles are named — nothing executed, no model called.
 
 ## Not built yet
 

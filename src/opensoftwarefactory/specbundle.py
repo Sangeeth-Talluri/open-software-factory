@@ -19,7 +19,14 @@ or a dependency cycle surfaces — after work has started.
   ids the caller already knows (the state DB's registered items);
   an unresolved dependency is named, per file;
 - a dependency cycle inside the bundle is named as a cycle, not
-  left for the scheduler to trip over mid-run.
+  left for the scheduler to trip over mid-run;
+- a criterion that claims a regression/bugfix test names its
+  failing-first evidence: a green test proves little if it also
+  passes on the unfixed code, so the criterion (or the spec's
+  proof section) must say how the test fails on the old code —
+  red on base — before it passes with the change. The run-time
+  revert test still decides what is kept; this only refuses a
+  regression claim that never says what would go red.
 
 Static means static: nothing is executed — acceptance commands,
 criterion proofs, canaries, and measures are read as text, never
@@ -40,6 +47,7 @@ that at run time.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from .errors import SpecError
@@ -47,7 +55,58 @@ from .items import parse_spec
 from .rules import MAX_FRONTMATTER_BYTES, frontmatter_size, oversized_frontmatter
 
 __all__ = ["validate_spec_bundle", "render_bundle_report",
-           "TEMPLATE_FILENAME"]
+           "regression_proof_problems", "TEMPLATE_FILENAME"]
+
+# A criterion claiming a regression/bugfix test. Deliberately
+# narrow: the words authors actually use for "this test guards a
+# fix", not every mention of a bug.
+_REGRESSION_CLAIM = re.compile(
+    r"\b(?:regression|bug[\s-]?fix)\b", re.IGNORECASE)
+
+# Failing-first evidence: the test is shown red on the old code
+# before it is green with the change. Any of these phrasings, in
+# the criterion itself or anywhere in the spec body (typically
+# "How we will know it works"), counts as naming that evidence.
+_RED_ON_BASE = re.compile(
+    r"(?:red[\s-]on[\s-]base|failing[\s-]first|fails?\s+first"
+    r"|red\s+before|fails?\s+before\s+(?:the\s+)?fix"
+    r"|failed\s+before\s+(?:the\s+)?fix"
+    r"|fails?\s+on\s+(?:the\s+)?(?:old|base|unfixed|pre[\s-]?fix"
+    r"|current|main|master)\b"
+    r"|failed\s+on\s+(?:the\s+)?(?:old|base|unfixed|pre[\s-]?fix"
+    r"|main|master)\b"
+    r"|without\s+the\s+fix[^.]{0,40}\bfails?\b"
+    r"|\bfails?\b[^.]{0,40}without\s+the\s+fix)",
+    re.IGNORECASE)
+
+
+def regression_proof_problems(item) -> list[str]:
+    """Problems for criteria claiming a regression/bugfix test
+    with no failing-first (red-on-base) evidence named.
+
+    A regression test that also passes on the unfixed code proves
+    nothing about the fix, so the claim must say how the test
+    fails on the old code. Evidence may live in the criterion's
+    own text/proof or anywhere in the spec body. Criteria that
+    make no regression/bugfix claim are untouched."""
+    body_has_evidence = bool(_RED_ON_BASE.search(item.spec_text))
+    problems = []
+    for i, criterion in enumerate(item.criteria):
+        claim = _REGRESSION_CLAIM.search(criterion.text)
+        if claim is None:
+            continue
+        if body_has_evidence or _RED_ON_BASE.search(
+                f"{criterion.text} {criterion.proof_body}"):
+            continue
+        problems.append(
+            f"criteria[{i}] claims a {claim.group(0).lower()} "
+            "test but names no failing-first (red-on-base) "
+            "evidence — a green test that also passes on the "
+            "unfixed code proves nothing about the fix; name how "
+            "the test fails on the old code (e.g. 'fails on base "
+            "before the fix') in the criterion or in 'How we "
+            "will know it works'")
+    return problems
 
 # The spec template `osf init` scaffolds. It fails the spec gate on
 # purpose (its TODO fields are commented out), so bundle validation
@@ -182,6 +241,12 @@ def validate_spec_bundle(specs_dir: str | Path,
                     f"depends_on '{dep}' does not resolve — no spec "
                     "in the bundle declares that id and it is not "
                     "registered in the state DB")
+
+    # Regression/bugfix criteria must name failing-first
+    # (red-on-base) evidence; see regression_proof_problems.
+    for name, item in items.items():
+        entries[name]["problems"].extend(
+            regression_proof_problems(item))
 
     # Dependency cycles among in-bundle ids (self-dependency is
     # already refused by the spec gate itself).

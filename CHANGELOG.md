@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.26 — 2026-12-28
+
+A regression test must show it can go red.
+691 tests.
+
+**Red-on-base evidence for regression criteria
+(`specbundle.py`).** A green test proves little if it also
+passes without the fix, yet a spec criterion could claim a
+"regression test" or "bugfix test" without ever saying how
+that test fails on the unfixed code — the claim sounded like
+proof while naming none. `osf validate --specs` now flags
+such a criterion as a bundle problem (exit 2, `--json`
+included), naming the criterion index and asking for the
+failing-first evidence: how the test is red on base before
+it passes with the change. The evidence may be named in the
+criterion itself or anywhere in the spec body (typically
+"How we will know it works"); recognised phrasings include
+"red on base", "failing-first", "fails on the unfixed code",
+and "fails without the fix". Criteria making no
+regression/bugfix claim are untouched. This is still the
+static bundle check — nothing is executed, no model is
+called — and it weakens no gate: the run-time revert test
+still decides what is kept. Honest limits: the check reads
+the claim and the evidence as text; it cannot prove the
+named test really fails on the old code, only that the spec
+says it does and how.
+
 ## 0.5.25 — 2026-12-27
 
 Carriers are reviewed together, not only one at a time.

@@ -39,7 +39,7 @@ def _checks(report):
 
 
 def test_version_is_0522():
-    assert __version__ == "0.5.25"
+    assert __version__ == "0.5.26"
 
 
 def test_clean_repo_no_findings_exit_0(tmp_path, capsys):
