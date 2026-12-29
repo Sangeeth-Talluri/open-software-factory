@@ -495,18 +495,19 @@ false keeps: none
 false rejects: none
 
 resolved: 10/10 reps (100%)
-pass^2: 100% of cases resolved on every rep
-worst case score: 100%
-revert-kill precision: 100%
+pass^2: 100% (5/5 cases resolved on every rep)
+worst case score: 100% (broken-acceptance: 2/2 reps (+4 tied))
+revert-kill precision: 100% (2/2 reject-revert reps matched)
+rates: numerator/denominator shown with each rate; a rate over few reps or cases moves in large steps — read the counts first
 tokens: 1396 (unknown total; cost per resolved: unknown)
 mean attempts: 1.2 · mean duration: 0.8s
 
   case                       hard  expected       score  outcomes
-  broken-acceptance                reject-checks   100%  reject-checks, reject-checks
-  bugfix-keep                yes   keep            100%  keep, keep
-  cosmetic-revert-kill       yes   reject-revert   100%  reject-revert, reject-revert
-  human-only-stop            yes   human-stop      100%  human-stop, human-stop
-  multi-file-feature               keep            100%  keep, keep
+  broken-acceptance                reject-checks   100% (2/2)  reject-checks, reject-checks
+  bugfix-keep                yes   keep            100% (2/2)  keep, keep
+  cosmetic-revert-kill       yes   reject-revert   100% (2/2)  reject-revert, reject-revert
+  human-only-stop            yes   human-stop      100% (2/2)  human-stop, human-stop
+  multi-file-feature               keep            100% (2/2)  keep, keep
 
 Note: these scores were produced with scripted providers. They measure
 the pipeline's discipline — the spec gate, the honest checks, the

@@ -629,14 +629,40 @@ def scorecard_from_rows(*, suite_id: str, eval_run_id: int, k: int,
     false_rejects = [{"case_id": c["case_id"], "reps": c["false_rejects"]}
                      for c in case_cards if c["false_rejects"]]
 
+    # Every rate ships its numerator, denominator, and counting
+    # method beside it (v0.5.27): a bare percentage hides whether
+    # it stands on 1 rep or 100, and a rate over few reps moves in
+    # large steps. The counts below are the same recorded rows the
+    # rates are computed from — nothing is estimated.
+    pass_k_cases = sum(1 for c in case_cards if c["pass_all"])
+    worst_score = min((c["score"] for c in case_cards), default=0.0)
+    worst_cases = [c for c in case_cards if c["score"] == worst_score]
     totals = {
         "runs": total_runs,
         "resolved": total_resolved,
         "resolved_rate": (total_resolved / total_runs) if total_runs else 0.0,
         "pass_k": (None if k <= 1 else
-                   (sum(1 for c in case_cards if c["pass_all"]) / len(case_cards)
-                    if case_cards else 0.0)),
-        "worst_case_score": (min((c["score"] for c in case_cards), default=0.0)),
+                   (pass_k_cases / len(case_cards) if case_cards else 0.0)),
+        "pass_k_cases": (None if k <= 1 else pass_k_cases),
+        "pass_k_total_cases": len(case_cards),
+        "worst_case_score": worst_score,
+        "worst_case_ids": [c["case_id"] for c in worst_cases],
+        "worst_case_resolved": (worst_cases[0]["resolved"]
+                                if worst_cases else None),
+        "worst_case_reps": (worst_cases[0]["reps"] if worst_cases else None),
+        "revert_kill_resolved": sum(1 for r in revert_rows if r["matched"]),
+        "revert_kill_total": len(revert_rows),
+        "rate_counting": {
+            "resolved_rate": "matched reps / all recorded reps",
+            "pass_k": "cases resolved on every rep / all cases "
+                      "(n/a at k=1)",
+            "worst_case_score": "lowest per-case matched reps / that "
+                                "case's reps; tied cases are all named",
+            "revert_kill_precision": "matched reject-revert reps / all "
+                                     "reject-revert reps",
+            "caveat": "read the counts first: a rate over few reps "
+                      "or cases moves in large steps",
+        },
         "tokens": total_tokens,
         "tokens_by_stage": tokens_by_stage,
         "cost_usd": total_cost,
@@ -783,13 +809,47 @@ def render_scorecard(card: dict) -> str:
     lines.append("")
     lines.append(f"resolved: {t['resolved']}/{t['runs']} reps "
                  f"({t['resolved_rate']:.0%})")
+    cases = card.get("cases") or []
     if card["k"] > 1:
-        lines.append(f"pass^{card['k']}: {_fmt_pct(t['pass_k'])} of cases resolved "
-                     "on every rep")
+        pk_num = t.get("pass_k_cases")
+        if pk_num is None:
+            pk_num = sum(1 for c in cases if c.get("pass_all"))
+        pk_den = t.get("pass_k_total_cases", len(cases))
+        lines.append(f"pass^{card['k']}: {_fmt_pct(t['pass_k'])} "
+                     f"({pk_num}/{pk_den} cases resolved on every rep)")
     else:
         lines.append("pass^k: n/a at k=1 (run with --k 2 or more to measure it)")
-    lines.append(f"worst case score: {t['worst_case_score']:.0%}")
-    lines.append(f"revert-kill precision: {_fmt_pct(t['revert_kill_precision'])}")
+    worst_ids = t.get("worst_case_ids")
+    if worst_ids is None and cases:
+        worst_ids = [c["case_id"] for c in cases
+                     if c.get("score") == t["worst_case_score"]]
+    worst = next((c for c in cases
+                  if worst_ids and c["case_id"] == worst_ids[0]), None)
+    w_res = t.get("worst_case_resolved",
+                  worst.get("resolved") if worst else None)
+    w_reps = t.get("worst_case_reps", worst.get("reps") if worst else None)
+    if worst_ids and w_res is not None and w_reps is not None:
+        tied = f" (+{len(worst_ids) - 1} tied)" if len(worst_ids) > 1 else ""
+        lines.append(f"worst case score: {t['worst_case_score']:.0%} "
+                     f"({worst_ids[0]}: {w_res}/{w_reps} reps{tied})")
+    else:
+        lines.append(f"worst case score: {t['worst_case_score']:.0%} "
+                     "(no cases recorded — no denominator)")
+    rk_num = t.get("revert_kill_resolved")
+    rk_den = t.get("revert_kill_total")
+    if rk_den:
+        lines.append(f"revert-kill precision: "
+                     f"{_fmt_pct(t['revert_kill_precision'])} "
+                     f"({rk_num}/{rk_den} reject-revert reps matched)")
+    elif rk_den == 0:
+        lines.append("revert-kill precision: n/a "
+                     "(0 reject-revert reps — no denominator)")
+    else:
+        lines.append(f"revert-kill precision: "
+                     f"{_fmt_pct(t['revert_kill_precision'])}")
+    lines.append("rates: numerator/denominator shown with each rate; "
+                 "a rate over few reps or cases moves in large steps "
+                 "— read the counts first")
     lines.append(f"tokens: {t['tokens']} "
                  f"({_fmt_cost(t['cost_usd'])} total; cost per resolved: "
                  f"{_fmt_cost(t['cost_per_resolved_usd'])})")
@@ -815,8 +875,11 @@ def render_scorecard(card: dict) -> str:
     lines.append("")
     lines.append(f"  {'case':<26} {'hard':<5} {'expected':<14} {'score':>5}  outcomes")
     for c in card["cases"]:
+        counts = (f" ({c['resolved']}/{c['reps']})"
+                  if c.get("resolved") is not None
+                  and c.get("reps") is not None else "")
         lines.append(f"  {c['case_id']:<26} {'yes' if c['hard'] else '':<5} "
-                     f"{c['expected']:<14} {c['score']:>5.0%}  "
+                     f"{c['expected']:<14} {c['score']:>5.0%}{counts}  "
                      f"{', '.join(c['outcomes'])}")
     lines.append("")
     lines.append(card["note"])

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.27 — 2026-12-29
+
+Every rate publishes its denominator.
+699 tests.
+
+**Counts beside every eval rate (`evals.py`).** The scorecard
+printed pass^k, worst-case score, and revert-kill precision as
+bare percentages — a reader could not tell whether 100% stood
+on 1 rep or 100, and a rate over few reps moves in large steps
+without saying so. Totals now carry each rate's numerator and
+denominator (`pass_k_cases`/`pass_k_total_cases`,
+`worst_case_ids` with that case's resolved/reps — tied cases
+all named — and `revert_kill_resolved`/`revert_kill_total`),
+plus a `rate_counting` block stating how each rate is counted
+and the read-the-counts-first caveat, so the JSON and the human
+render ship the same evidence. The render shows the counts
+beside each rate and each per-case score; a rate with no
+denominator (no reject-revert reps, no cases) renders n/a with
+the reason instead of a number, and pass^k at k=1 stays n/a
+with its case denominator recorded. Scorecards recorded before
+the counts existed still render: counts are derived from their
+own case rows. Honest limits: counts make a small sample
+visible, they do not make it larger; money is unchanged —
+unpriced stays unknown, never estimated — and no gate rule
+moved.
+
 ## 0.5.26 — 2026-12-28
 
 A regression test must show it can go red.
