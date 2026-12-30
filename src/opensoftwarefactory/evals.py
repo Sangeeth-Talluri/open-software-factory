@@ -54,6 +54,15 @@ compared when their fingerprints are known; `compare` and `gate`
 warn loudly when they differ — scores from different configurations
 are different measurements, not a trend.
 
+An experiment returns on a review date. A suite may declare an
+``experiment:`` block in suite.yaml — what ``varies``, the
+``measure`` it will be judged by, and a ``review_date``. When that
+date arrives, the record must carry a ``decision`` (``keep``,
+``extend`` with a moved review date, or ``stop``); a suite past its
+review date with no decision is flagged by validation and named on
+every scorecard it produces. An experiment never continues
+silently past the date set for judging it.
+
 One honesty rule governs everything printed here: when a suite runs
 on scripted providers, the scores measure the *pipeline's discipline*
 — the gates, the revert test, the critic wiring — not any real
@@ -63,6 +72,7 @@ model's skill. The scorecard says so, in plain words, every time.
 from __future__ import annotations
 
 import copy
+import datetime
 import hashlib
 import json
 import math
@@ -88,6 +98,9 @@ from .store import Store
 
 __all__ = [
     "EXPECTED_OUTCOMES",
+    "REVIEW_DECISIONS",
+    "experiment_review_problems",
+    "experiment_review_status",
     "CLAIM_BASES",
     "CLAIM_STATUSES",
     "EvalCase",
@@ -168,6 +181,7 @@ class Suite:
     title: str
     dir: Path
     cases: list[EvalCase]
+    experiment: dict | None = None
 
 
 def load_suite(suite_dir: str | Path) -> Suite:
@@ -188,6 +202,11 @@ def load_suite(suite_dir: str | Path) -> Suite:
             raise EvalError(f"{suite_yaml} must be a YAML mapping")
     suite_id = str(meta.get("id") or root.name).strip()
     title = str(meta.get("title") or suite_id)
+    experiment = None
+    experiment_problems: list[str] = []
+    if meta.get("experiment") is not None:
+        experiment = _normalize_experiment(meta["experiment"],
+                                           experiment_problems)
 
     cases_dir = root / "cases"
     if not cases_dir.is_dir():
@@ -204,11 +223,13 @@ def load_suite(suite_dir: str | Path) -> Suite:
             continue
         seen.add(case.id)
         cases.append(case)
+    problems = experiment_problems + problems
     if problems:
         raise EvalError("invalid suite:\n" + "\n".join(f"  - {p}" for p in problems))
     if not cases:
         raise EvalError(f"suite {suite_id!r} contains no cases")
-    return Suite(id=suite_id, title=title, dir=root, cases=cases)
+    return Suite(id=suite_id, title=title, dir=root, cases=cases,
+                 experiment=experiment)
 
 
 def _load_case(case_dir: Path, problems: list[str]) -> EvalCase | None:
@@ -258,6 +279,188 @@ def _load_case(case_dir: Path, problems: list[str]) -> EvalCase | None:
         notes=str(raw.get("notes") or ""),
         dir=case_dir,
     )
+
+
+# ----------------------------------------------------------------------
+# Experiment review dates: an experiment returns for a decision
+# ----------------------------------------------------------------------
+
+#: The only decisions that close an experiment review. ``extend``
+#: closes it only together with a moved (future) review date — an
+#: extension that leaves the old date in place has decided nothing.
+REVIEW_DECISIONS = ("keep", "extend", "stop")
+
+_EXPERIMENT_KEYS = ("varies", "measure", "review_date", "decision",
+                    "decision_note")
+
+
+def _parse_review_date(value) -> datetime.date | None:
+    """An ISO date from YAML (which may already have parsed an
+    unquoted ``2027-01-15`` into a date) or from a recorded
+    scorecard (a string). None when it is not a real date."""
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    if isinstance(value, datetime.date):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.date.fromisoformat(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _normalize_experiment(raw, problems: list[str]) -> dict | None:
+    """Validate an ``experiment:`` block's shape and normalize it to
+    plain JSON-safe values. Structural problems are appended to
+    ``problems`` (the caller decides whether they are fatal); a
+    past review date is NOT structural — it is a review that has
+    come due, flagged by ``experiment_review_problems`` and named
+    on the scorecard, so the evidence for the decision can still
+    be gathered."""
+    if not isinstance(raw, dict):
+        problems.append("experiment: must be a YAML mapping with "
+                        "varies, measure, and review_date")
+        return None
+    for key in raw:
+        if key not in _EXPERIMENT_KEYS:
+            problems.append(
+                f"experiment: unknown key {key!r} (allowed: "
+                f"{', '.join(_EXPERIMENT_KEYS)}) — a misspelled key "
+                "would silently drop part of the record")
+    varies = str(raw.get("varies") or "").strip()
+    if not varies:
+        problems.append("experiment: 'varies' is required — name what "
+                        "the experiment changes")
+    measure = str(raw.get("measure") or "").strip()
+    if not measure:
+        problems.append("experiment: 'measure' is required — name what "
+                        "the experiment will be judged by")
+    review_date = _parse_review_date(raw.get("review_date"))
+    if review_date is None:
+        problems.append("experiment: 'review_date' is required and must "
+                        "be an ISO date (YYYY-MM-DD) — the date the "
+                        "experiment returns for a keep/extend/stop "
+                        "decision")
+    decision = raw.get("decision")
+    if decision is not None:
+        decision = str(decision).strip().lower()
+        if decision not in REVIEW_DECISIONS:
+            problems.append(
+                f"experiment: 'decision' must be one of "
+                f"{', '.join(REVIEW_DECISIONS)} (got {decision!r})")
+            decision = None
+    if problems:
+        return None
+    normalized = {"varies": varies, "measure": measure,
+                  "review_date": review_date.isoformat()}
+    if decision:
+        normalized["decision"] = decision
+    note = str(raw.get("decision_note") or "").strip()
+    if note:
+        normalized["decision_note"] = note
+    return normalized
+
+
+def experiment_review_status(experiment: dict | None,
+                             today: datetime.date | None = None) -> dict:
+    """Where an experiment record stands against its review date:
+    ``none`` (no experiment declared), ``scheduled``, ``due``
+    (today), ``overdue``, or ``decided`` (a keep/stop decision is
+    recorded). Computed against ``today`` at call time, so a
+    scorecard rendered later re-judges the date instead of
+    repeating the status from when it was recorded."""
+    if not experiment:
+        return {"status": "none"}
+    today = today or datetime.date.today()
+    review_date = _parse_review_date(experiment.get("review_date"))
+    decision = experiment.get("decision")
+    status = {
+        "varies": experiment.get("varies", ""),
+        "measure": experiment.get("measure", ""),
+        "review_date": (review_date.isoformat() if review_date else None),
+        "decision": decision,
+        "days_until_review": ((review_date - today).days
+                              if review_date else None),
+    }
+    if decision in ("keep", "stop"):
+        status["status"] = "decided"
+    elif review_date is None:
+        status["status"] = "invalid"
+    elif review_date > today:
+        status["status"] = "scheduled"
+    elif review_date == today:
+        status["status"] = "due"
+    else:
+        status["status"] = "overdue"
+    return status
+
+
+def experiment_review_problems(experiment: dict | None,
+                               today: datetime.date | None = None) -> list[str]:
+    """Validation flags for an experiment record: structural
+    problems, plus a review date that has arrived (due today or
+    overdue) without a keep/extend/stop decision that resolves it.
+    An ``extend`` whose review date was never moved still flags —
+    extending means setting a new date, not just saying the word."""
+    if experiment is None:
+        return []
+    problems: list[str] = []
+    normalized = _normalize_experiment(experiment, problems)
+    if normalized is None:
+        return problems
+    st = experiment_review_status(normalized, today=today)
+    if st["status"] in ("due", "overdue"):
+        when = ("is due today" if st["status"] == "due" else
+                f"was {abs(st['days_until_review'])} day(s) ago")
+        extra = (" An 'extend' decision is recorded but the review "
+                 "date was never moved — set a new review_date."
+                 if st["decision"] == "extend" else "")
+        problems.append(
+            f"experiment review {st['status']}: review date "
+            f"{st['review_date']} {when} and no keep/extend/stop "
+            f"decision resolves it (varies: {st['varies']}; "
+            f"measure: {st['measure']}). Record a decision in "
+            f"suite.yaml — the experiment does not continue "
+            f"silently past its review date.{extra}")
+    return problems
+
+
+def _render_experiment_review(experiment: dict | None,
+                              today: datetime.date | None = None) -> list[str]:
+    """The review-date lines for a scorecard. Due and overdue
+    reviews are shouted (``!!``) at the top, beside false keeps —
+    a decision that is owed never hides inside the averages."""
+    st = experiment_review_status(experiment, today=today)
+    if st["status"] == "none":
+        return []
+    what = (f"varies: {st['varies']} · measure: {st['measure']} · "
+            f"review date: {st['review_date']}")
+    if st["status"] == "decided":
+        note = (experiment or {}).get("decision_note")
+        return [f"experiment review: decision recorded — "
+                f"{st['decision'].upper()} ({what})"
+                + (f" — {note}" if note else "")]
+    if st["status"] == "scheduled":
+        extended = " (extended)" if st["decision"] == "extend" else ""
+        return [f"experiment review: scheduled{extended} — {what} "
+                f"(in {st['days_until_review']} day(s)); record a "
+                "keep/extend/stop decision by then"]
+    if st["status"] == "due":
+        return [f"!! EXPERIMENT REVIEW DUE TODAY — {what}. Record a "
+                "keep/extend/stop decision in suite.yaml; the "
+                "experiment does not continue silently past its "
+                "review date."]
+    if st["status"] == "overdue":
+        extra = (" An 'extend' decision is recorded but the review "
+                 "date was never moved — set a new review_date."
+                 if st["decision"] == "extend" else "")
+        return [f"!! EXPERIMENT REVIEW OVERDUE — {what} "
+                f"({abs(st['days_until_review'])} day(s) ago) and no "
+                "keep/extend/stop decision resolves it. Record the "
+                f"decision in suite.yaml.{extra}"]
+    return [f"!! EXPERIMENT RECORD INVALID — {what}; fix the "
+            "experiment block in suite.yaml"]
 
 
 # ----------------------------------------------------------------------
@@ -478,7 +681,8 @@ def run_suite(operator_config: FactoryConfig, suite: Suite, *,
         summary = scorecard_from_rows(
             suite_id=suite.id, eval_run_id=eval_run_id, k=k,
             fingerprint=fingerprint, scripted=scripted, rows=rows,
-            case_meta={c.id: c for c in cases})
+            case_meta={c.id: c for c in cases},
+            experiment=suite.experiment)
         summary["aborted"] = True
         summary["case_fingerprints"] = case_fingerprints
         store.finish_eval_run(eval_run_id, summary)
@@ -487,7 +691,8 @@ def run_suite(operator_config: FactoryConfig, suite: Suite, *,
     summary = scorecard_from_rows(
         suite_id=suite.id, eval_run_id=eval_run_id, k=k,
         fingerprint=fingerprint, scripted=scripted, rows=rows,
-        case_meta={c.id: c for c in cases})
+        case_meta={c.id: c for c in cases},
+        experiment=suite.experiment)
     summary["run_root"] = str(run_root)
     summary["case_fingerprints"] = case_fingerprints
     store.finish_eval_run(eval_run_id, summary)
@@ -573,7 +778,8 @@ def _run_case_rep(operator_config: FactoryConfig, suite: Suite,
 def scorecard_from_rows(*, suite_id: str, eval_run_id: int, k: int,
                         fingerprint: str, scripted: bool,
                         rows: list[dict],
-                        case_meta: dict[str, EvalCase] | None = None) -> dict:
+                        case_meta: dict[str, EvalCase] | None = None,
+                        experiment: dict | None = None) -> dict:
     """Aggregate per-rep result rows into a scorecard. Pure
     arithmetic over recorded facts — the same function scores live
     runs and unit-test fixtures."""
@@ -683,6 +889,12 @@ def scorecard_from_rows(*, suite_id: str, eval_run_id: int, k: int,
     return {
         "suite_id": suite_id,
         "eval_run_id": eval_run_id,
+        # The experiment record rides on the scorecard so the
+        # review date is judged wherever the scorecard is read;
+        # the status snapshot is as of scoring, and the render
+        # recomputes it against the day it is read.
+        "experiment": experiment,
+        "experiment_review": experiment_review_status(experiment),
         "fingerprint": fingerprint,
         "k": k,
         "scripted_providers": scripted,
@@ -784,9 +996,11 @@ def _fmt_pct(x) -> str:
     return f"{x:.0%}" if x is not None else "n/a"
 
 
-def render_scorecard(card: dict) -> str:
+def render_scorecard(card: dict,
+                     today: datetime.date | None = None) -> str:
     """The human scorecard. False keeps and false rejects come
-    FIRST — before any average they could hide inside."""
+    FIRST — before any average they could hide inside — and a due
+    or overdue experiment review is named with them."""
     t = card["totals"]
     lines: list[str] = []
     lines.append(f"eval run {card['eval_run_id']} — suite {card['suite_id']!r} "
@@ -806,6 +1020,10 @@ def render_scorecard(card: dict) -> str:
             lines.append(f"    {e['case_id']}: {e['reps']} rep(s)")
     else:
         lines.append("false rejects: none")
+    review_lines = _render_experiment_review(card.get("experiment"),
+                                             today=today)
+    if review_lines:
+        lines.extend(review_lines)
     lines.append("")
     lines.append(f"resolved: {t['resolved']}/{t['runs']} reps "
                  f"({t['resolved_rate']:.0%})")

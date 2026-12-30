@@ -77,9 +77,9 @@ from pathlib import Path
 from . import __version__
 from .config import DEFAULT_CONFIG, load_config, validate_config_file
 from .errors import EvalError, OSFError
-from .evals import (compare_scorecards, export_oae, gate_decision,
-                    load_suite, render_comparison, render_scorecard,
-                    run_suite)
+from .evals import (compare_scorecards, experiment_review_problems,
+                    export_oae, gate_decision, load_suite,
+                    render_comparison, render_scorecard, run_suite)
 from .harnesses import (AiderHarness, ClaudeCodeHarness, CodexHarness,
                         CopilotCliHarness, GeminiCliHarness, HarnessUnavailable,
                         OpenHandsHarness, ShellHarness)
@@ -748,6 +748,12 @@ def cmd_eval(args) -> int:
                     "no suite given: pass --suite <dir> or set eval.suite "
                     "in the config")
             suite = load_suite(suite_dir)
+            # A review date that has arrived is flagged BEFORE the
+            # run spends anything — the run still proceeds (its
+            # scorecard is evidence for the decision), but never
+            # silently: the flag prints here and on the scorecard.
+            for problem in experiment_review_problems(suite.experiment):
+                print(f"!! {problem}")
             k = args.k if args.k is not None else config.eval_k
             card = run_suite(config, suite, k=k, only_case=args.case,
                              store=store, progress=print)

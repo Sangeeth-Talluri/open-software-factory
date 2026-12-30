@@ -531,6 +531,28 @@ basis (`read-from-source` or `inferred`) and its status
 an unpriced rep, a keep whose properties were never verified — is
 rendered PARTIAL, never as a settled result.
 
+**An experiment returns on a review date.** When a suite is
+measuring a change you are trying — a new model, a rules edit —
+declare it in `suite.yaml`, with what varies, the measure it will
+be judged by, and the date it comes back for a decision:
+
+```yaml
+experiment:
+  varies: critic model A vs B
+  measure: resolved rate and false keeps
+  review_date: 2027-01-15
+  # decision: keep        # or extend (with a moved review_date), or stop
+```
+
+When the date arrives, the record must carry a `keep`, `extend`,
+or `stop` decision. A review that is due or overdue with no
+resolving decision is flagged before `osf eval run` spends
+anything and named at the top of every scorecard the suite
+produces, beside the false keeps — an experiment never continues
+silently past the date set for judging it. (`extend` only counts
+with a moved review date; saying the word while leaving the old
+date in place still flags.)
+
 **The gate** decides whether a changed configuration may replace
 the baseline, using the keep/revert rule from Microsoft's
 document-quality loop, exactly as stated there. A candidate passes

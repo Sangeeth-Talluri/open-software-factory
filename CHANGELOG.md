@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.5.28 — 2026-12-30
+
+An experiment returns on a review date.
+715 tests.
+
+**Experiment review dates (`evals.py`, `cli.py`).** A suite could
+measure a change forever without ever being asked whether the
+change earned its place — the eval kept running, the experiment
+never came back for a verdict. A suite may now declare an
+`experiment:` block in `suite.yaml`: what `varies`, the `measure`
+it will be judged by, and a `review_date`. The block is validated
+on load (missing fields, a non-date review date, an unknown key,
+or a decision outside keep/extend/stop are suite errors, so a
+misspelled key cannot silently drop part of the record); the
+record rides on every scorecard the suite produces, with its
+review status judged against the day the scorecard is read, not
+the day it was recorded. When the date arrives, a due or overdue
+review with no resolving decision is flagged before
+`osf eval run` spends anything and named at the top of the
+scorecard, beside the false keeps — the run still proceeds,
+because its scorecard is evidence for the decision, but never
+silently. `keep` and `stop` close the review; `extend` closes it
+only with a moved review date, since extending means setting a
+new date, not just saying the word. Suites with no experiment
+block, and scorecards recorded before the record existed, render
+exactly as before. Honest limits: the factory flags the owed
+decision, it does not make it — recording keep/extend/stop stays
+a human edit in `suite.yaml`, and no gate rule moved.
+
 ## 0.5.27 — 2026-12-29
 
 Every rate publishes its denominator.
