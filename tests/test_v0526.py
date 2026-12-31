@@ -72,7 +72,7 @@ def _config(tmp_path):
 
 
 def test_version_is_0526():
-    assert __version__ == "0.5.28"
+    assert __version__ == "0.5.29"
 
 
 def test_regression_claim_without_red_on_base_flagged(tmp_path):

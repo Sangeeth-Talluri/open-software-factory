@@ -8,9 +8,9 @@ or a dependency cycle surfaces — after work has started.
 
 - every ``*.md`` spec file in the directory parses through the
   same spec gate ``osf add`` uses (``items.parse_spec``) — required
-  sections, front-matter bounds, endpoint-redirect refusal, and
-  acceptance-criteria proof naming (``test:``/``cmd:``/``flow:``/
-  ``manual:``) included;
+  sections, front-matter bounds, endpoint-redirect refusal,
+  unknown front-matter key refusal, and acceptance-criteria proof
+  naming (``test:``/``cmd:``/``flow:``/``manual:``) included;
 - oversized front matter is flagged by size against the loader cap
   (``rules.py``) before parsing;
 - duplicate item ids across files are refused, naming every file

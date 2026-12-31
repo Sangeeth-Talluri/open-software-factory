@@ -76,6 +76,13 @@ the result harder than most teams check a pull request:
   unknown proof kind, or with an empty proof body is refused at
   the spec gate, naming the criterion index. No `criteria:` —
   exactly the behaviour specs have always had.
+- **Unknown spec keys are refused, not ignored.** Only the
+  front-matter keys the spec gate actually reads are allowed; any
+  other top-level key refuses the spec by name, with the allowed
+  set and a did-you-mean hint for near misses — so a misspelling
+  like `acceptence` or `depends-on` cannot silently drop part of
+  the spec while its author believes it took effect. Detail that
+  is not a spec parameter belongs in the spec body.
 - **Specs cannot redirect endpoints.** A spec is project-local
   content, so its front matter may not set `base_url`, `endpoint`,
   `host`, `provider`, `model`, `api_key_env`, or kin (nested counts

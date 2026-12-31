@@ -69,7 +69,7 @@ def test_oversized_front_matter_list_refused_by_name():
 
 def test_front_matter_list_at_cap_still_parses():
     entries = ", ".join('"a"' for _ in range(MAX_CONTAINER_ITEMS))
-    item = parse_spec(_with_front_matter(f"extra_areas: [{entries}]"))
+    item = parse_spec(_with_front_matter(f"human_only: [{entries}]"))
     assert item.id == "slugify-001"
 
 
@@ -85,7 +85,7 @@ def test_front_matter_total_values_capped():
 def test_aliased_front_matter_still_parses():
     # A shared subtree (YAML alias) is expanded once, not refused:
     # legitimate anchor use keeps working.
-    extra = "shared: &shared [src/, tests/]\nalso_shared: *shared"
+    extra = "human_only: &shared [deploy]\ndepends_on: *shared"
     assert parse_spec(_with_front_matter(extra)).id == "slugify-001"
 
 

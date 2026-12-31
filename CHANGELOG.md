@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.5.29 — 2026-12-31
+
+A misspelled spec key cannot silently drop part of the spec.
+725 tests.
+
+**Unknown spec front-matter keys refused (`items.py`).** A spec's
+parameters were inspectable only by reading the parser: any
+top-level front-matter key `parse_spec` did not read was silently
+ignored, so a misspelling like `acceptence` or `depends-on`
+dropped part of the spec — the acceptance check, a dependency —
+while its author believed it took effect, and the run proceeded
+on a spec nobody wrote. The allowed set is now named
+(`ALLOWED_SPEC_KEYS`: exactly the keys the parser reads — `id`,
+`title`, `areas`, `acceptance`, `test_paths`, `max_attempts`,
+`same_failure_limit`, `human_only`, `measure`, `depends_on`,
+`canary`, `budget_tokens`, `budget_cost_usd`, `fixture`,
+`criteria`), and any other top-level key refuses the spec at the
+gate, naming the unknown key(s), the full allowed set, and a
+did-you-mean hint for near misses (case/separator variants and
+close spellings). The refusal surfaces wherever specs are parsed:
+`osf add` and run-time loads raise it as a spec error, and
+`osf validate --specs` reports it as a per-file bundle problem.
+Endpoint-redirect keys keep their own earlier refusal and
+precedence — `base_url` is still refused as a redirect, not as
+an unknown key — and decode bounds still refuse first, so an
+over-nested or oversized block is named by its bound. Intake
+drafts already write only allowed keys. Honest limits: this is a
+breaking change for specs carrying extra front-matter keys as
+free-form metadata — they now refuse until the key is removed
+and the detail moved into the spec body; nested keys inside
+`measure:`/`criteria:` entries are unchanged, and no gate rule
+moved.
+
 ## 0.5.28 — 2026-12-30
 
 An experiment returns on a review date.

@@ -64,7 +64,7 @@ def _write(tmp_path, text, name="spec.md"):
 
 
 def test_version_is_0523():
-    assert __version__ == "0.5.28"
+    assert __version__ == "0.5.29"
 
 
 def test_plan_derives_checks_from_spec_criteria():

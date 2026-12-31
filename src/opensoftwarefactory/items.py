@@ -59,10 +59,18 @@ byte size (the loader cap in ``rules.py``), then nesting depth,
 per-container entry count, and total values (``decode.py``).
 Over-nested, oversized, or cyclic front matter is refused by name
 at the spec gate — never a crash, never silently trimmed.
+
+Only the top-level front-matter keys ``parse_spec`` actually reads
+are allowed (``ALLOWED_SPEC_KEYS``). An unknown key is refused
+loudly, naming the key and the allowed set — a misspelling like
+``acceptence`` or ``depends-on`` must not silently drop part of
+the spec while the author believes it took effect. Endpoint-
+redirect keys keep their own, earlier refusal.
 """
 
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,9 +84,22 @@ from .sanitize import sanitize_untrusted_text
 
 __all__ = ["SpecError", "Measure", "Criterion", "WorkItem", "parse_spec",
            "load_spec", "areas_overlap", "items_conflict",
+           "ALLOWED_SPEC_KEYS",
            "ENDPOINT_REDIRECT_KEYS", "endpoint_redirect_keys",
            "REQUIRED_SECTIONS", "PROOF_KINDS", "MECHANICAL_PROOF_KINDS",
            "HUMAN_PROOF_KINDS"]
+
+# The only top-level front-matter keys parse_spec reads. Anything
+# else is refused by name: silently ignoring an unknown key would
+# let a misspelling (``acceptence``, ``depends-on``) drop part of
+# the spec while the author believes it took effect. Keep this set
+# in step with the ``meta.get`` reads in parse_spec below.
+ALLOWED_SPEC_KEYS = frozenset({
+    "id", "title", "areas", "acceptance", "test_paths",
+    "max_attempts", "same_failure_limit", "human_only", "measure",
+    "depends_on", "canary", "budget_tokens", "budget_cost_usd",
+    "fixture", "criteria",
+})
 
 REQUIRED_SECTIONS = (
     "What the change does",
@@ -355,6 +376,24 @@ def _parse_criteria(meta: dict) -> list[Criterion]:
     return criteria
 
 
+def _unknown_key_label(key) -> str:
+    """An unknown front-matter key, named, with a did-you-mean hint
+    when it looks like a misspelling of an allowed key."""
+    label = repr(key)
+    if not isinstance(key, str):
+        return label
+    # ``depends-on`` / ``Depends_On`` mean ``depends_on``: compare
+    # with case and separators normalized before fuzzy matching.
+    normalized = re.sub(r"[-\s]+", "_", key).lower()
+    if normalized in ALLOWED_SPEC_KEYS:
+        return f"{label} (did you mean {normalized!r}?)"
+    close = difflib.get_close_matches(
+        key, sorted(ALLOWED_SPEC_KEYS), n=1, cutoff=0.7)
+    if close:
+        return f"{label} (did you mean {close[0]!r}?)"
+    return label
+
+
 def parse_spec(text: str, source_path: str | None = None) -> WorkItem:
     """Parse and validate a spec. Raises SpecError on any problem."""
     text, sanitized = sanitize_untrusted_text(text)
@@ -368,6 +407,18 @@ def parse_spec(text: str, source_path: str | None = None) -> WorkItem:
             "operator configuration (factory.yaml, keys from the "
             "operator's environment), never spec content; remove the "
             "key(s) from the spec")
+    unknown = [k for k in meta if k not in ALLOWED_SPEC_KEYS]
+    if unknown:
+        raise SpecError(
+            "unknown spec front-matter key(s): "
+            + ", ".join(_unknown_key_label(k)
+                        for k in sorted(unknown, key=str))
+            + " — allowed keys are: "
+            + ", ".join(sorted(ALLOWED_SPEC_KEYS))
+            + "; an unknown key is refused rather than silently "
+            "ignored, so a misspelled key cannot drop part of the "
+            "spec — remove or rename the key(s), and put detail "
+            "that is not a spec parameter in the spec body")
     sections = _extract_sections(body)
 
     problems: list[str] = []

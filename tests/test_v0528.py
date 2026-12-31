@@ -60,7 +60,7 @@ def _card(experiment):
 
 
 def test_version_is_0528():
-    assert __version__ == "0.5.28"
+    assert __version__ == "0.5.29"
 
 
 def test_suite_loads_experiment_with_unquoted_yaml_date(tmp_path):
