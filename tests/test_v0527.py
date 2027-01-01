@@ -37,7 +37,7 @@ def _card(rows, k=2):
 
 
 def test_version_is_0527():
-    assert __version__ == "0.5.29"
+    assert __version__ == "0.5.30"
 
 
 def test_totals_carry_counts_method_and_caveat():

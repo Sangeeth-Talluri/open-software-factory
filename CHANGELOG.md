@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.5.30 — 2027-01-01
+
+A failed check explains itself in the repair prompt, instead of
+trailing off into noise.
+735 tests.
+
+**Distilled failure output in repair feedback (`outputs.py`,
+`factory.py`).** When an acceptance check, a criterion proof, or
+the behavior-fixture gate failed, the next attempt's feedback
+carried the blind last 1500 characters of the check's output —
+mostly runner noise, and the one explanatory line could be cut
+in half or sit above the tail entirely, so the repair attempt
+spent its tokens guessing at a failure it could not see. Feedback
+now carries `distill_failure_output`: a deterministic distillation
+(no model call) that keeps the lines matching failure markers —
+error, failed, assert, exception, traceback and kin,
+case-insensitive — with one line of context on either side,
+overlapping windows merged, gaps marked `[...]`, exact duplicate
+lines shown once, any single line capped so it cannot eat the
+budget, and the whole excerpt bounded to the same 1500 chars the
+tail used. The header states plainly that this is a distilled
+excerpt and not the whole output, how many lines it shows out of
+the full recorded output's line/char count, whether the excerpt
+was truncated at the bound, and that the full recorded output is
+retained in the run's output index. When no line matches a
+marker, the last 1500 chars are shown as a labelled tail
+fallback — the reader knows no explanatory line was found rather
+than assuming the tail was chosen for a reason — and an empty
+output is stated as empty. Honest limits: the marker list is a
+fixed vocabulary, so a failure phrased outside it falls back to
+the tail; the counts describe the recorded output text the
+factory holds (already capped at capture), which is exactly what
+the index retains; and no gate rule moved — checks, signatures,
+and the circuit breaker read the same output as before, only the
+prompt rendering changed.
+
 ## 0.5.29 — 2026-12-31
 
 A misspelled spec key cannot silently drop part of the spec.

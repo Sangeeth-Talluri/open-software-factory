@@ -52,7 +52,8 @@ from .harnesses import Harness, HarnessTask, ScriptedHarness, harness_from_confi
 from .items import WorkItem, items_conflict
 from .models import Message, ModelError, ModelProvider, ScriptedProvider, provider_from_config
 from .notify import notify_event
-from .outputs import evidence_for_critic, index_output
+from .outputs import (distill_failure_output, evidence_for_critic,
+                      index_output)
 from .pr import open_pr
 from .ratchet import Ratchet
 from .restraint import analyze_diff, review_coverage
@@ -706,7 +707,7 @@ class Factory:
                        "checked_count": check.checked_count, "reason": check.reason})
             if not check.passed:
                 feedback = (f"Acceptance check failed: {check.reason}\n"
-                            f"Output tail:\n{check.output[-1500:]}")
+                            f"{distill_failure_output(check.output)}")
                 same_failures, _ = self._bump(check.signature, last_signature, same_failures)
                 last_signature = check.signature
                 if same_failures >= same_failure_limit:
@@ -736,8 +737,8 @@ class Factory:
                     feedback = "\n\n".join(
                         f"Criterion {i + 1} proof failed: "
                         f"{crit.text!r} (proof: {crit.proof}) — "
-                        f"{check.reason}\nOutput tail:\n"
-                        f"{check.output[-1500:]}"
+                        f"{check.reason}\n"
+                        f"{distill_failure_output(check.output)}"
                         for i, crit, check in proof_failures)
                     sig = ";".join(check.signature
                                    for _, _, check in proof_failures)
@@ -788,7 +789,7 @@ class Factory:
                     item, run_id, workspace, log)
                 if not fx_passed:
                     feedback = (f"Behavior fixture check failed: {fx_reason}\n"
-                                f"Output tail:\n{fx_output[-1500:]}")
+                                f"{distill_failure_output(fx_output)}")
                     import hashlib as _hl
                     sig = (f"fixture:{fx_reason[:60]}:"
                            f"{_hl.sha1(fx_output[-500:].encode()).hexdigest()[:8]}")

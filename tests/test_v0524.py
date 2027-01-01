@@ -69,7 +69,7 @@ def _bundle(tmp_path, files):
 
 
 def test_version_is_0524():
-    assert __version__ == "0.5.29"
+    assert __version__ == "0.5.30"
 
 
 def test_clean_bundle_default_dir_and_example_skipped(tmp_path, capsys):
