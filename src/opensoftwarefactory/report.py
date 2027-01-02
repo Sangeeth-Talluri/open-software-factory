@@ -396,6 +396,35 @@ def render_report(store: Store, run_id: int, item: WorkItem,
                          f"{_joined(paths)}")
         if not r.get("risky_areas"):
             lines.append("- Risky areas touched: none detected")
+        # Scope record (v0.5.31): files changed/deleted outside
+        # the spec's declared areas, named as needing a stated,
+        # human-visible reason before merge. Warning/record
+        # only, never a gate. Reports recorded before v0.5.31
+        # carry no declared_areas and render exactly as before.
+        if r.get("declared_areas") is not None:
+            lines.append(
+                "- Declared scope: "
+                + (_joined(r["declared_areas"])
+                   if r.get("declared_areas")
+                   else "none declared"))
+            if r.get("out_of_scope_files"):
+                lines.append(
+                    "- Changed outside declared scope: "
+                    f"{_joined(r['out_of_scope_files'])} — a "
+                    "narrowing/deletion there needs a stated, "
+                    "human-visible reason before merge "
+                    "(warning/record, not a gate)")
+            if r.get("out_of_scope_deleted"):
+                lines.append(
+                    "- Deleted outside declared scope: "
+                    f"{_joined(r['out_of_scope_deleted'])} — a "
+                    "deletion there needs a stated, "
+                    "human-visible reason before merge "
+                    "(warning/record, not a gate)")
+            if not r.get("out_of_scope_files"):
+                lines.append(
+                    "- Scope: every changed file is inside the "
+                    "declared scope")
         # Reversibility (v0.5.15). Runs recorded before it existed
         # have no such fields: say so honestly instead of implying
         # the change was reversible.

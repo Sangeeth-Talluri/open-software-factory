@@ -17,7 +17,7 @@ from opensoftwarefactory.outputs import distill_failure_output
 
 
 def test_version():
-    assert __version__ == "0.5.30"
+    assert __version__ == "0.5.31"
 
 
 def test_failure_lines_picked_over_noise_the_tail_would_miss():

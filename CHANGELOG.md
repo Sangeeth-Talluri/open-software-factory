@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.5.31 — 2027-01-02
+
+A change outside the spec's declared scope now leaves a visible
+decision record, instead of passing unnoticed.
+744 tests.
+
+**Scope-locked narrowing record (`restraint.py`, `factory.py`,
+`report.py`).** Every spec declares its touch-areas at the spec
+gate, but nothing compared the finished diff against them: a
+builder could change — or delete — files the spec never declared
+and the run record said nothing about it, so an out-of-scope
+narrowing had no decision point a human could see. The restraint
+report now takes the declared areas (`analyze_diff(diff,
+declared_areas=item.areas)` from the critic stage) and carries
+`declared_areas`, `out_of_scope_files`, `out_of_scope_deleted`,
+and a plain-English `scope_note`. Containment is exact and
+segment-wise (`path_in_areas`): a declared file contains only
+itself (a sibling file is outside), a directory area contains
+everything under it, and a trailing-glob area is treated as its
+directory; an empty area contains nothing. The critic prompt
+names the declared scope and any files changed or deleted
+outside it, with the instruction that a narrowing/deletion there
+needs a stated reason, and the run report lists them as needing
+a stated, human-visible reason before merge. Honest limits: this
+is a warning and a record, never a new blocking gate — the
+restraint contract is unchanged and an out-of-scope file alone
+does not stop a keep; containment is path-based, so a declared
+directory still covers anything under it; and reports recorded
+before this version carry no scope fields and render exactly as
+before, with no scope claimed for them.
+
 ## 0.5.30 — 2027-01-01
 
 A failed check explains itself in the repair prompt, instead of

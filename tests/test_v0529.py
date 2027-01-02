@@ -26,7 +26,7 @@ def _with_front_matter(extra: str) -> str:
 
 
 def test_version():
-    assert __version__ == "0.5.30"
+    assert __version__ == "0.5.31"
 
 
 def test_unknown_key_refused_and_named_with_allowed_set():

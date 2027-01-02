@@ -1195,7 +1195,13 @@ TODO (human): review this auto-filed draft before running it.
         # test report over the same change. Recorded for the run
         # report and shown to the critic as context — a warning,
         # never a gate; the mechanical gates above decide.
-        restraint = analyze_diff(self._diff_for_restraint(workspace))
+        # Scope record (v0.5.31): the diff is also checked
+        # against the spec's declared areas, so a change or
+        # deletion outside that scope is named in the recorded
+        # report and to the critic. Warning/record only — the
+        # restraint report never becomes a blocking gate.
+        restraint = analyze_diff(self._diff_for_restraint(workspace),
+                                 declared_areas=item.areas)
         # Review scrutiny (v0.5.16): the restraint report derives
         # how many review seats the change calls for; the factory
         # seats its one cross-family critic. Record required vs
@@ -1233,10 +1239,29 @@ TODO (human): review this auto-filed draft before running it.
             f"risky areas: "
             f"{', '.join(restraint['risky_areas']) or 'none detected'}; "
             f"verdict: {restraint['message']}.\n"
+            # Scope record (v0.5.31): out-of-scope changes are
+            # named to the critic; a narrowing/deletion there
+            # needs a stated reason. Still context, not a gate.
+            + ("Declared scope: "
+               + (", ".join(restraint.get("declared_areas") or [])
+                  or "none declared")
+               + ".\n"
+               if restraint.get("declared_areas") is not None
+               else "")
+            + (f"Changed outside declared scope: "
+               f"{', '.join(restraint['out_of_scope_files'])}"
+               f" — a narrowing/deletion there needs a stated "
+               f"reason; flag it if the change gives none.\n"
+               if restraint.get("out_of_scope_files") else "")
+            + (f"Deleted outside declared scope: "
+               f"{', '.join(restraint['out_of_scope_deleted'])}"
+               f" — a deletion there needs a stated reason; "
+               f"flag it if the change gives none.\n"
+               if restraint.get("out_of_scope_deleted") else "")
             # Reversibility (v0.5.15): where recovery is not a
             # revert, the critic scrutinizes hardest — a finding
             # there is the one a later revert cannot fix.
-            f"Reversibility: {restraint['reversibility']}"
+            + f"Reversibility: {restraint['reversibility']}"
             + (f" (irreversible areas: "
                f"{', '.join(restraint['irreversible_areas'])})"
                if restraint["irreversible_areas"] else "")

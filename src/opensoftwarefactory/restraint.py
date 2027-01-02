@@ -1,5 +1,5 @@
 """Change-restraint report for a run's diff (v0.5.8, v0.5.15,
-v0.5.16).
+v0.5.16, v0.5.31).
 
 Reuse first, smallest change that works: a change is restrained
 not when it adds few lines, but when the risky logic it touches
@@ -27,7 +27,12 @@ change, and ``unproven`` — at least standard, never single-seat
 and calls no model: the factory seats its one critic, records
 required versus actually seated, and labels coverage
 ``degraded`` when fewer seats were seated than required, rather
-than claiming the full scrutiny happened. It is a report for
+than claiming the full scrutiny happened. When the spec's
+declared areas are passed in (v0.5.31), the report also names
+the files changed or deleted outside that declared scope, so an
+out-of-scope narrowing or deletion leaves a visible decision
+record that needs a stated reason — still a warning, never a
+gate. It is a report for
 the human and context for the critic — never a blocking gate,
 and never proof: a keyword match can be a comment, a renamed
 file can hide a rewrite, and a touched test file may not test
@@ -285,14 +290,53 @@ def review_coverage(seats_required, seats_actual) -> dict:
     }
 
 
-def analyze_diff(diff_text: str) -> dict:
+
+def _segments(path: str, *, drop_trailing_glob: bool = False) -> list[str]:
+    parts = [seg for seg in str(path).strip().replace("\\", "/").split("/")
+             if seg and seg != "."]
+    if drop_trailing_glob and parts and "*" in parts[-1]:
+        parts = parts[:-1]
+    return parts
+
+
+def path_in_areas(path: str, areas) -> bool:
+    """Is ``path`` inside one of the declared ``areas``?
+
+    Containment, not overlap: an exact file match counts, a
+    directory area (``tests/``) contains everything under it, and
+    a trailing-glob area (``src/*.py``) is treated as its
+    directory (``src/``). Segment-wise, so a sibling file is not
+    contained — area ``src/a.py`` does not contain ``src/b.py``,
+    and area ``src`` does not contain ``srcx/a.py``. An empty
+    area contains nothing; it is not a wildcard.
+    """
+    parts = _segments(path)
+    if not parts:
+        return False
+    for area in areas or []:
+        area_parts = _segments(area, drop_trailing_glob=True)
+        if area_parts and parts[:len(area_parts)] == area_parts:
+            return True
+    return False
+
+
+def analyze_diff(diff_text: str,
+                 declared_areas=None) -> dict:
     """Structured restraint report for one unified diff.
 
     Counts only hunk lines (``+``/``-`` after an ``@@`` header),
     so file headers and any non-diff text around the diff — the
     critic bundle appends current file contents after the diff —
     never inflate the numbers. A deleted file (``+++ /dev/null``)
-    marks the deletion area. Returns a JSON-serializable dict.
+    marks the deletion area. When ``declared_areas`` is given
+    (the spec's declared touch-areas), the report also carries
+    ``declared_areas``, ``out_of_scope_files``,
+    ``out_of_scope_deleted``, and ``scope_note``: the changed and
+    deleted files outside the declared scope, named so a
+    narrowing or deletion there needs a stated reason. When it
+    is not given, those fields are absent, so reports recorded
+    before v0.5.31 render unchanged. Returns a JSON-serializable
+    dict.
     """
     files: list[str] = []
     deleted: list[str] = []
@@ -375,7 +419,7 @@ def analyze_diff(diff_text: str) -> dict:
     scrutiny = derive_review_scrutiny(
         reversibility, risky, irreversible_areas, len(files),
         added + removed)
-    return {
+    report = {
         "files_changed": files,
         "file_count": len(files),
         "files_deleted": deleted,
@@ -396,3 +440,33 @@ def analyze_diff(diff_text: str) -> dict:
         "review_scrutiny_note": scrutiny["note"],
         "heuristic": True,
     }
+    if declared_areas is not None:
+        areas = [str(a) for a in declared_areas]
+        out_files = [f for f in files
+                     if not path_in_areas(f, areas)]
+        out_deleted = [f for f in deleted
+                       if not path_in_areas(f, areas)]
+        declared = ", ".join(areas) or "none declared"
+        if out_files:
+            note_parts = [
+                f"changed outside declared scope: "
+                f"{', '.join(out_files)}"]
+            if out_deleted:
+                note_parts.append(
+                    f"deleted outside declared scope: "
+                    f"{', '.join(out_deleted)}")
+            scope_note = (
+                f"Scope: {'; '.join(note_parts)} "
+                f"(declared scope: {declared}). A narrowing or "
+                f"deletion there needs a stated, human-visible "
+                f"reason before merge. This is a warning and a "
+                f"decision record, not a gate.")
+        else:
+            scope_note = (
+                f"Scope: every changed file is inside the "
+                f"declared scope ({declared}).")
+        report["declared_areas"] = areas
+        report["out_of_scope_files"] = out_files
+        report["out_of_scope_deleted"] = out_deleted
+        report["scope_note"] = scope_note
+    return report
